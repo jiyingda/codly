@@ -3,8 +3,10 @@ package com.jiyingda.codly.desktop;
 import com.jiyingda.codly.config.Config;
 import com.jiyingda.codly.config.SettingsStore;
 import com.jiyingda.codly.core.ChatSession;
+import com.jiyingda.codly.core.ChangeJournal;
 import com.jiyingda.codly.core.CancellationToken;
 import com.jiyingda.codly.core.ToolEvent;
+import com.jiyingda.codly.core.ToolResult;
 import com.jiyingda.codly.core.ApprovalPolicy;
 import com.jiyingda.codly.core.ConversationTitle;
 import com.jiyingda.codly.core.TraceEvent;
@@ -32,8 +34,11 @@ final class DesktopWindow extends JFrame {
         input.requestFocusInWindow();
     });
     private final TraceView trace = new TraceView();
+    private GitWorkspace gitWorkspace;
+    private final ChangesView changes = new ChangesView();
     private final JTabbedPane conversationTabs = new JTabbedPane(JTabbedPane.TOP);
     private long traceGeneration;
+    private final JButton attach = DesktopTheme.button("添加文件", false);
     private final JButton send = new JButton("发送");
     private final JButton settings = new JButton("设置");
     private final JButton stop = new JButton("停止");
@@ -61,6 +66,7 @@ final class DesktopWindow extends JFrame {
     private CancellationToken currentTurn;
     private boolean busy = true;
     private boolean closing;
+    private boolean firstSetup;
     private SwingWorker<ChatSession, Void> initialization;
     private final ConversationStore historyStore = new ConversationStore(
             Path.of(System.getProperty("user.home"), ".codly", "conversations"),
@@ -125,7 +131,12 @@ final class DesktopWindow extends JFrame {
         });
         setBusy(true);
         refreshHistory();
-        initialize();
+        if (java.nio.file.Files.notExists(Path.of(Config.getConfigPath()))) {
+            firstSetup = true;
+            status.setText("首次使用，请先配置模型。");
+            setBusy(false);
+            SwingUtilities.invokeLater(this::openSettings);
+        } else initialize();
     }
 
     private void buildLayout() {
@@ -226,6 +237,9 @@ final class DesktopWindow extends JFrame {
                 com.formdev.flatlaf.FlatClientProperties.TABBED_PANE_TAB_TYPE_UNDERLINED);
         conversationTabs.setBackground(DesktopTheme.BACKGROUND);
         conversationTabs.addTab("对话", transcript);
+        transcript.onRewind(this::rewindFiles);
+        changes.onUndo(this::undoChanges);
+        conversationTabs.addTab("变更", changes);
         conversationTabs.addTab("轨迹", trace);
         main.add(conversationTabs, BorderLayout.CENTER);
 
@@ -265,13 +279,45 @@ final class DesktopWindow extends JFrame {
             approvalPolicies.setForeground(policy == ApprovalPolicy.FULL ? DesktopTheme.AMBER : DesktopTheme.TEXT);
             if (session != null && !busy && !closing) session.setApprovalPolicy(policy);
         });
+        attach.setName("chat.attach");
+        attach.setToolTipText("搜索项目文件、选择行范围或查看上下文与规则");
+        attach.addActionListener(e -> chooseFiles(List.of()));
+        policyControls.add(attach);
+        policyControls.add(Box.createHorizontalStrut(6));
         policyControls.add(approvalPolicies);
+        new java.awt.dnd.DropTarget(input, java.awt.dnd.DnDConstants.ACTION_COPY,
+                new java.awt.dnd.DropTargetAdapter() {
+                    @Override public void dragEnter(java.awt.dnd.DropTargetDragEvent event) {
+                        if (attach.isEnabled() && event.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor)) {
+                            event.acceptDrag(java.awt.dnd.DnDConstants.ACTION_COPY);
+                        } else event.rejectDrag();
+                    }
+
+                    @Override public void drop(java.awt.dnd.DropTargetDropEvent event) {
+                        var flavor = java.awt.datatransfer.DataFlavor.javaFileListFlavor;
+                        if (!attach.isEnabled() || !event.isDataFlavorSupported(flavor)) {
+                            event.rejectDrop();
+                            return;
+                        }
+                        event.acceptDrop(java.awt.dnd.DnDConstants.ACTION_COPY);
+                        try {
+                            var items = (List<?>) event.getTransferable().getTransferData(flavor);
+                            List<Path> paths = items.stream().map(java.io.File.class::cast)
+                                    .map(java.io.File::toPath).toList();
+                            event.dropComplete(true);
+                            SwingUtilities.invokeLater(() -> chooseFiles(paths));
+                        } catch (java.io.IOException | java.awt.datatransfer.UnsupportedFlavorException e) {
+                            event.dropComplete(false);
+                            status.setText("无法读取拖入的文件");
+                        }
+                    }
+                });
         controls.add(policyControls, BorderLayout.WEST);
         input.setToolTipText("Enter 发送 · Shift+Enter 换行");
         models.setName("chat.model");
         models.getAccessibleContext().setAccessibleName("模型");
         models.setFont(DesktopTheme.font(13, false));
-        models.setPreferredSize(new Dimension(172, 30));
+        models.setPreferredSize(new Dimension(150, 30));
         models.setMaximumRowCount(12);
         thinkingDepth.setName("chat.thinkingDepth");
         thinkingDepth.getAccessibleContext().setAccessibleName("思考深度");
@@ -327,7 +373,8 @@ final class DesktopWindow extends JFrame {
                 session != null ? session.getModel() : loadedRecord.model(),
                 session != null ? session.getThinkingDepth() : loadedRecord.thinkingDepth(), conversationCreated, java.time.Instant.now(),
                 session != null ? session.snapshotMessages() : loadedRecord.messages(), turns, trace.snapshot(),
-                session != null ? session.getSessionReference() : loadedRecord.sessionFile());
+                session != null ? session.getSessionReference() : loadedRecord.sessionFile(),
+                session != null ? session.changes().snapshot() : loadedRecord.checkpoints());
     }
 
     private java.util.concurrent.Future<?> queueHistorySave(ConversationRecord record) {
@@ -435,6 +482,7 @@ final class DesktopWindow extends JFrame {
                     traceGeneration++;
                     trace.restore(record.trace());
                     transcript.restore(record.turns());
+                    resetChanges();
                     conversationTabs.setSelectedIndex(0);
                     updateTitle(record.title());
                     input.setText("");
@@ -450,6 +498,10 @@ final class DesktopWindow extends JFrame {
                     status.setText((session == null ? "已打开历史对话，配置模型后可继续。" : "已恢复对话，可继续交流。")
                             + (session != null && (!session.getProviderId().equals(record.provider()) || !session.getModel().equals(record.model())) ? " 模型沿用当前设置。" : ""));
                     refreshHistory();
+                    if (session != null && record.checkpoints() != null && target.toString().equals(record.workspace())
+                            && !record.checkpoints().equals(session.changes().snapshot())) {
+                        queueHistorySave(snapshotCurrent());
+                    }
                 } catch (Exception error) {
                     status.setText("打开历史失败：" + errorMessage(error));
                     historyList.clearSelection();
@@ -507,6 +559,7 @@ final class DesktopWindow extends JFrame {
                     updateWorkspaceLabels();
                     traceGeneration++;
                     trace.clear();
+                    resetChanges();
                     conversationTabs.setSelectedIndex(0);
                     transcript.welcome();
                     conversationId = java.util.UUID.randomUUID().toString();
@@ -539,6 +592,7 @@ final class DesktopWindow extends JFrame {
                 ChatSession result = ChatSession.openWithApprovals(workspace, confirmation, title -> SwingUtilities.invokeLater(() -> {
                     if (!closing) updateTitle(title);
                 }));
+                result.changes().enable();
                 if (restore != null) result.restoreConversation(restore, workspace);
                 return result;
             }
@@ -546,6 +600,11 @@ final class DesktopWindow extends JFrame {
             @Override protected void done() {
                 try {
                     session = get();
+                    resetChanges();
+                    if (turnCount == 0 && input.getText().isBlank() && firstSetup) {
+                        input.setText("请阅读当前项目，概述架构、入口和关键模块。");
+                        firstSetup = false;
+                    }
                     session.setApprovalPolicy((ApprovalPolicy) approvalPolicies.getSelectedItem());
                     if (closing) { shutdown(); return; }
                     updateModels();
@@ -618,13 +677,26 @@ final class DesktopWindow extends JFrame {
                 try {
                     get();
                     updateModels();
+                    changes.open(session.changes(), 0);
                     status.setText("设置已应用，MCP 将在下一次对话时连接并发现工具。");
                 } catch (Exception e) {
                     status.setText("配置已保存，但应用失败：" + errorMessage(e));
                 }
                 setBusy(false);
+                saveCurrentAsync();
             }
         }.execute();
+    }
+
+    private void chooseFiles(List<Path> dropped) {
+        if (session == null || busy || closing) return;
+        new FilePicker(this, workspace, session, dropped, token -> {
+            if (!input.getText().isBlank() && !input.getText().endsWith("\n")) input.append("\n");
+            input.append(token + " ");
+            input.setCaretPosition(input.getDocument().getLength());
+            status.setText("已添加文件，删除输入框中的 @ 引用即可移除");
+        }).setVisible(true);
+        input.requestFocusInWindow();
     }
 
     private void sendMessage() {
@@ -646,10 +718,12 @@ final class DesktopWindow extends JFrame {
         CancellationToken turn = new CancellationToken();
         currentTurn = turn;
         long generation = traceGeneration;
+        boolean firstTurn = turnCount == 1;
         setBusy(true);
         status.setText("正在生成…");
         new SwingWorker<String, Update>() {
             @Override protected String doInBackground() {
+                if (firstTurn) gitWorkspace.capture();
                 return session.send(message, token -> publish(new Update(token, null)), turn,
                         event -> publish(new Update(null, event)), event -> publish(new Update(null, null, event)));
             }
@@ -705,6 +779,15 @@ final class DesktopWindow extends JFrame {
                 }
                 flushText();
                 transcript.finish(failed ? "请求失败" : turn.isCancelled() ? "已停止" : "已完成");
+                var journal = session.changes();
+                int number = journal.turn();
+                changes.open(journal, number);
+                if (journal.hasCurrent()) {
+                    transcript.changeLink(journal.currentSummary(), () -> {
+                        changes.open(journal, number);
+                        conversationTabs.setSelectedComponent(changes);
+                    });
+                }
                 if ("正在生成…".equals(usage.getText())) usage.setText("本地会话");
                 currentTurn = null;
                 setBusy(false);
@@ -714,9 +797,100 @@ final class DesktopWindow extends JFrame {
         }.execute();
     }
 
+    private void resetChanges() {
+        gitWorkspace = new GitWorkspace(workspace);
+        changes.configure(gitWorkspace, this::rerunCheck);
+        if (session == null) changes.clear();
+        else changes.open(session.changes(), 0);
+    }
+
+    private void rerunCheck(ChangeJournal.CheckResult check) {
+        if (busy || closing || session == null || check == null) return;
+        confirmation.beginTurn();
+        CancellationToken token = new CancellationToken();
+        currentTurn = token;
+        setBusy(true);
+        status.setText("正在重新验证…");
+        new SwingWorker<ToolResult, TraceEvent>() {
+            @Override protected ToolResult doInBackground() {
+                return session.rerunCheck(check, token, this::publish);
+            }
+            @Override protected void process(List<TraceEvent> events) { events.forEach(trace::accept); }
+            @Override protected void done() {
+                try {
+                    var result = get();
+                    status.setText(result.text().lines().findFirst().orElse("验证结束"));
+                    changes.open(session.changes(), session.changes().turn());
+                } catch (Exception error) {
+                    status.setText("验证失败：" + errorMessage(error));
+                } finally {
+                    currentTurn = null;
+                    setBusy(false);
+                    if (closing) shutdown(); else saveCurrentAsync();
+                }
+            }
+        }.execute();
+    }
+
+    private void rewindFiles(int completedTurn) {
+        if (busy || closing || session == null) return;
+        var paths = session.changes().pathsAfter(completedTurn);
+        if (paths.isEmpty()) {
+            status.setText("该答复后没有可恢复的文件工具写入记录。");
+            return;
+        }
+        restoreChanges(completedTurn, paths, true);
+    }
+
+    private void undoChanges(int turn, List<String> paths) {
+        restoreChanges(turn, paths, false);
+    }
+
+    private void restoreChanges(int turn, List<String> paths, boolean acrossTurns) {
+        if (busy || closing || session == null || paths.isEmpty()) return;
+        String action = acrossTurns ? "恢复到第 " + turn + " 轮结束时，撤销之后各轮的文件写入。"
+                : "恢复到第 " + turn + " 轮写入前。";
+        JTextArea details = new JTextArea(action + "\n撤销范围内新建且未再修改的文件将被删除。"
+                + "\n保留对话和 Git 暂存区，跳过冲突文件。\n\n" + String.join("\n", paths), 9, 48);
+        details.setEditable(false);
+        details.setCaretPosition(0);
+        if (JOptionPane.showConfirmDialog(this, new JScrollPane(details), "确认撤销文件修改",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) return;
+        setBusy(true);
+        var journal = session.changes();
+        status.setText("正在核对文件并恢复…");
+        new SwingWorker<ChangeJournal.UndoResult, Void>() {
+            @Override protected ChangeJournal.UndoResult doInBackground() {
+                return acrossTurns ? journal.rewindFiles(workspace, turn, paths) : journal.undo(workspace, turn, paths);
+            }
+            @Override protected void done() {
+                try {
+                    var result = get();
+                    status.setText("已恢复 " + result.restored().size() + " 个文件，跳过 " + result.conflicts().size() + " 个");
+                    changes.open(journal, acrossTurns ? 0 : turn);
+                    if (!closing && !result.conflicts().isEmpty()) {
+                        JTextArea explanation = new JTextArea(result.message(), 9, 48);
+                        explanation.setEditable(false);
+                        explanation.setCaretPosition(0);
+                        JOptionPane.showMessageDialog(DesktopWindow.this, new JScrollPane(explanation),
+                                "撤销结果", JOptionPane.WARNING_MESSAGE);
+                    }
+                } catch (Exception e) {
+                    status.setText("撤销失败：" + errorMessage(e));
+                } finally {
+                    setBusy(false);
+                    if (closing) shutdown(); else saveCurrentAsync();
+                }
+            }
+        }.execute();
+    }
+
     private void setBusy(boolean value) {
+        changes.setBusy(value || closing);
+        transcript.enableRewind(!value && !closing && session != null);
         busy = value;
         send.setEnabled(!value && session != null && !closing);
+        attach.setEnabled(send.isEnabled());
         models.setEnabled(!value && session != null && !closing);
         thinkingDepth.setEnabled(!value && session != null && session.supportsThinkingDepth() && !closing);
         approvalPolicies.setEnabled(!value && session != null && !closing);
@@ -752,7 +926,7 @@ final class DesktopWindow extends JFrame {
         refreshHistory.setEnabled(false);
         status.setText("正在保存会话并退出…");
         if (session != null && !busy) shutdown();
-        else if (session == null && initialization.isDone() && !busy) shutdown();
+        else if (session == null && (initialization == null || initialization.isDone()) && !busy) shutdown();
         // 初始化或请求正在执行时，其 done 回调负责关闭服务。
     }
 

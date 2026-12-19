@@ -6,6 +6,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.jiyingda.codly.core.ConversationContext;
 import com.jiyingda.codly.core.CancellationToken;
 import com.jiyingda.codly.core.ToolEvent;
+import com.jiyingda.codly.core.ToolResult;
 import com.jiyingda.codly.core.TraceEvent;
 import com.jiyingda.codly.config.Config;
 import com.jiyingda.codly.config.ConfigException;
@@ -454,16 +455,17 @@ public abstract class AbstractLlmClient implements LlmProvider {
                             if (onToken != null && !ctx.hasToolEvents()) {
                                 onToken.accept("\n[调用 " + functionName + " 工具，参数：" + args + "]\n");
                             }
-                            String result;
+                            ToolResult outcome;
                             try {
-                                result = functionManager.execute(functionName, args, ctx);
+                                outcome = functionManager.executeResult(functionName, args, ctx);
                             } catch (RuntimeException e) {
                                 ctx.emitTool(new ToolEvent(toolCall.getId(), functionName, args,
                                         e.getMessage(), ToolEvent.State.FAILED));
                                 throw e;
                             }
+                            String result = outcome.text();
                             ctx.emitTool(new ToolEvent(toolCall.getId(), functionName, args, result,
-                                    cancellation.isCancelled() ? ToolEvent.State.CANCELLED : ToolEvent.State.RETURNED));
+                                    cancellation.isCancelled() ? ToolEvent.State.CANCELLED : outcome.state()));
                             if (onToken != null && !ctx.hasToolEvents()) {
                                 onToken.accept("[" + functionName + " 结果：" + result + "]\n");
                             }

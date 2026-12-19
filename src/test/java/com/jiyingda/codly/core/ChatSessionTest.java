@@ -400,4 +400,31 @@ public class ChatSessionTest {
         public void clearSession() { messages.clear(); }
         public void shutdown() { shutdowns++; }
     }
+
+    @Test public void manualVerificationChecksConfigPermissionsAndDoesNotSendModelRequests() throws Exception {
+        var provider = new FakeProvider();
+        var ctx = context(provider);
+        var options = com.alibaba.fastjson.JSON.parseObject("{\"checkCommands\":[\"printf verified > report.txt\"]}");
+        ctx.configureRuntime(temporary.newFolder().toPath(), new com.alibaba.fastjson.JSONObject(), options);
+        try (var session = new ChatSession(ctx, new FakeMemory(), () -> "", title -> {})) {
+            var journal = session.changes();
+            journal.enable();
+            journal.begin();
+            new ExecBashFunctionCall().execute("{\"command\":\"printf verified > report.txt\"}", ctx);
+            var original = journal.report(1, null).checks().get(0);
+            ctx.setApprovalPolicy(ApprovalPolicy.ASK);
+            ctx.setApprovalHandler(request -> ApprovalDecision.DENY);
+            assertEquals(ToolEvent.State.DENIED, session.rerunCheck(original, new CancellationToken(), e -> {}).state());
+            ctx.setApprovalHandler(request -> ApprovalDecision.ALLOW_ONCE);
+            assertEquals(ToolEvent.State.RETURNED, session.rerunCheck(original, new CancellationToken(), e -> {}).state());
+            options.clear();
+            assertEquals(ToolEvent.State.FAILED, session.rerunCheck(original, new CancellationToken(), e -> {}).state());
+            var report = journal.report(1, null);
+            assertEquals(2, report.checks().size());
+            assertTrue(report.summary().contains("1/1"));
+            assertTrue(report.details().contains(" ms"));
+            assertEquals(1, journal.turn());
+            assertEquals(0, provider.requests);
+        }
+    }
 }

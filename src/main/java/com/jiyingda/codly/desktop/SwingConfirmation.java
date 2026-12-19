@@ -65,7 +65,19 @@ final class SwingConfirmation implements Function<ApprovalRequest, ApprovalDecis
             details.setCaretPosition(0);
             DesktopTheme.field(details);
             details.setBackground(DesktopTheme.CODE);
-            content.add(new JScrollPane(details), BorderLayout.CENTER);
+            JPanel review = new JPanel(new BorderLayout(0, 6));
+            review.setOpaque(false);
+            review.add(new JScrollPane(details), BorderLayout.CENTER);
+            if (request.preview() != null) {
+                details.setRows(3);
+                JTextArea diff = new JTextArea(request.preview(), 14, 60);
+                diff.setName("approval.diff");
+                diff.setEditable(false);
+                diff.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
+                diff.setCaretPosition(0);
+                review.add(new JScrollPane(diff), BorderLayout.SOUTH);
+            }
+            content.add(review, BorderLayout.CENTER);
             JButton reject = DesktopTheme.button("拒绝", false);
             JButton allow = DesktopTheme.button("允许执行", true);
             JCheckBox remember = new JCheckBox("本会话类似操作不再申请");

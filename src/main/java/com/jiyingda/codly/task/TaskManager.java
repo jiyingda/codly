@@ -19,6 +19,12 @@ public final class TaskManager implements AutoCloseable {
     private final Thread shutdown;
     private volatile boolean closed;
     private static final class Job {
+        final long startedNanos = System.nanoTime();
+        volatile Long durationMillis;
+        void finish(String terminalState) {
+            durationMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+            state = terminalState;
+        }
         String id,command,workspace,startedAt;long ownerPid=ProcessHandle.current().pid();volatile String state="RUNNING";volatile Integer exitCode;Process process;
         Map<String,Object> info(Path directory){Map<String,Object> value=new LinkedHashMap<>();value.put("id",id);value.put("command",command);value.put("workspace",workspace);value.put("startedAt",startedAt);value.put("state",state);value.put("exitCode",exitCode);value.put("logFile",directory.resolve(id+".log").toString());value.put("ownerPid",ownerPid);return value;}
     }
@@ -44,7 +50,7 @@ public final class TaskManager implements AutoCloseable {
         monitor.submit(()->{
             try {
                 if(!job.process.waitFor(timeoutSeconds,TimeUnit.SECONDS)){stopJob(job,"TIMED_OUT");}
-                synchronized(job){if("RUNNING".equals(job.state)){job.exitCode=job.process.exitValue();job.state=job.exitCode==0?"COMPLETED":"FAILED";}persist(job);}
+                synchronized(job){if("RUNNING".equals(job.state)){job.exitCode=job.process.exitValue();job.finish(job.exitCode==0?"COMPLETED":"FAILED");}persist(job);}
             }catch(InterruptedException error){Thread.currentThread().interrupt();stopJob(job,"STOPPED");}
             catch(Exception error){stopJob(job,"FAILED");}
         });return job.id;
@@ -52,6 +58,12 @@ public final class TaskManager implements AutoCloseable {
     private void persist(Job job)throws IOException {PrivateFiles.write(directory.resolve(job.id+".json"),JSON.toJSONString(job.info(directory)));}
     private Job job(String id){if(id==null||!id.matches("[a-f0-9]{32}")||!jobs.containsKey(id))throw new IllegalArgumentException("任务 ID 不存在");return jobs.get(id);}
     public List<Map<String,Object>> list(){return jobs.values().stream().sorted(Comparator.comparing((Job j)->Objects.toString(j.startedAt,"")).reversed()).map(j->j.info(directory)).toList();}
+    public Long durationMillis(String id) {
+        Job job = job(id);
+        if (job.process == null) return null;
+        Long elapsed = job.durationMillis;
+        return elapsed == null ? TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - job.startedNanos) : elapsed;
+    }
     public Map<String,Object> status(String id){return job(id).info(directory);}
     public Map<String,Object> output(String id,long offset,int limit)throws IOException {
         Job job=job(id);if(offset<0||limit<4||limit>65536)throw new IllegalArgumentException("offset 必须非负，limit 必须为 4..65536 字节");
@@ -92,7 +104,7 @@ public final class TaskManager implements AutoCloseable {
         synchronized(job) {
             if(!"RUNNING".equals(job.state))return;
             if(job.process!=null){try{job.process.descendants().forEach(ProcessHandle::destroyForcibly);}catch(RuntimeException ignored){}finally{job.process.destroyForcibly();}}
-            job.state=state;try{persist(job);}catch(IOException ignored){}
+            job.finish(state);try{persist(job);}catch(IOException ignored){}
         }
     }
     @Override public synchronized void close(){if(closed)return;closed=true;jobs.values().forEach(job->stopJob(job,"STOPPED"));monitor.shutdownNow();if(shutdown!=null&&Thread.currentThread()!=shutdown)try{Runtime.getRuntime().removeShutdownHook(shutdown);}catch(IllegalStateException ignored){}}

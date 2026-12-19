@@ -20,6 +20,14 @@ final class ConversationView extends JPanel {
     private final java.util.List<com.jiyingda.codly.core.ConversationRecord.Turn> turns = new java.util.ArrayList<>();
     private String currentUser;
     private boolean currentSaved;
+    private final java.util.List<JButton> rewindButtons = new java.util.ArrayList<>();
+    private java.util.function.IntConsumer rewind;
+
+    void onRewind(java.util.function.IntConsumer handler) { rewind = handler; }
+
+    void enableRewind(boolean enabled) {
+        for (JButton button : rewindButtons) button.setEnabled(enabled);
+    }
 
     ConversationView(Consumer<String> suggestion) {
         super(new BorderLayout());
@@ -49,6 +57,7 @@ final class ConversationView extends JPanel {
 
     void welcome() {
         turns.clear();
+        rewindButtons.clear();
         hasMessages = false;
         current = null;
         messages.removeAll();
@@ -101,6 +110,14 @@ final class ConversationView extends JPanel {
         bubble.add(body, BorderLayout.CENTER);
         JPanel row = new UserRow(bubble, body, text);
         addRow(row);
+        if (rewind != null && current != null && !turns.isEmpty()) {
+            int completed = turns.size();
+            JButton button = current.rewind;
+            button.setVisible(true);
+            button.setToolTipText("恢复到第 " + completed + " 轮结束后的文件状态，保留对话");
+            button.addActionListener(e -> rewind.accept(completed));
+            rewindButtons.add(button);
+        }
         current = new AssistantCard();
         addRow(current);
         following = true;
@@ -124,6 +141,16 @@ final class ConversationView extends JPanel {
     void restore(java.util.List<com.jiyingda.codly.core.ConversationRecord.Turn> saved) {
         welcome();
         for (var turn : saved) { beginTurn(turn.user()); append(turn.assistant()); finish(turn.state()); }
+    }
+
+    void changeLink(String summary, Runnable action) {
+        JPanel row = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEADING));
+        row.setOpaque(false);
+        JButton link = DesktopTheme.button(summary + "  →", false);
+        link.addActionListener(event -> action.run());
+        row.add(link);
+        addRow(row);
+        changed();
     }
 
     void notice(String text) {
@@ -220,6 +247,7 @@ final class ConversationView extends JPanel {
         private final StringBuilder raw = new StringBuilder();
         private boolean thinking;
         private String toolName;
+        private final JButton rewind = DesktopTheme.button("恢复到此处", false);
         private final JButton copy = DesktopTheme.button("复制", false);
 
         AssistantCard() {
@@ -234,7 +262,12 @@ final class ConversationView extends JPanel {
             copy.setVisible(false);
             copy.addActionListener(event -> Toolkit.getDefaultToolkit().getSystemClipboard()
                     .setContents(new StringSelection(raw.toString()), null));
-            footer.add(copy, BorderLayout.EAST);
+            JPanel actions = new JPanel(new FlowLayout(FlowLayout.TRAILING, 6, 0));
+            actions.setOpaque(false);
+            rewind.setVisible(false);
+            actions.add(rewind);
+            actions.add(copy);
+            footer.add(actions, BorderLayout.EAST);
             footer.add(state, BorderLayout.CENTER);
             answer.setOpaque(false);
             card.add(answer, BorderLayout.CENTER);

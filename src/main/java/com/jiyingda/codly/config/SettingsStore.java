@@ -127,6 +127,13 @@ public final class SettingsStore {
             if(context.get("models")!=null&&!(context.get("models") instanceof JSONObject))throw new IllegalArgumentException("context.models 必须为对象。");
             JSONObject models=context.getJSONObject("models");if(models!=null)for(String model:models.keySet())integer(models,model,1024,2_000_000);
         }
+        if (execution != null && execution.get("checkCommands") != null) {
+            if (!(execution.get("checkCommands") instanceof List<?> commands)
+                    || commands.stream().anyMatch(item -> !(item instanceof String s) || s.isBlank())) {
+                throw new IllegalArgumentException("execution.checkCommands 必须是非空命令组成的数组。");
+            }
+        }
+        if (execution != null) integer(execution, "checkpointDays", 0, 3650);
         if(execution!=null){integer(execution,"timeoutSeconds",1,86400);integer(execution,"backgroundTimeoutSeconds",1,604800);integer(execution,"outputLimit",100,100000);}
     }
     private static void integer(JSONObject object,String key,int minimum,int maximum) {

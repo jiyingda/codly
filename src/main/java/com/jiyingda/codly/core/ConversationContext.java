@@ -32,13 +32,18 @@ public class ConversationContext {
     private volatile java.util.function.Consumer<TraceEvent> traceEvents;
     private final Map<String, String> toolTraceIds = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile ToolEvent activeTool;
+    private final ChangeJournal changes = new ChangeJournal();
+    public ChangeJournal changes() { return changes; }
+    public String toolId() { return activeTool == null ? null : activeTool.id(); }
     private Path configRoot;
     private com.jiyingda.codly.context.ProjectContext project;
     private Path projectWorkspace;
     private final com.jiyingda.codly.context.ContextBudget budget=new com.jiyingda.codly.context.ContextBudget();
     private com.alibaba.fastjson.JSONObject executionOptions=new com.alibaba.fastjson.JSONObject();
     private com.jiyingda.codly.task.TaskManager tasks;
-    public void configureRuntime(Path configRoot,com.alibaba.fastjson.JSONObject contextOptions,com.alibaba.fastjson.JSONObject executionOptions){this.configRoot=configRoot;budget.configure(contextOptions);this.executionOptions=executionOptions;}
+    public void configureRuntime(Path configRoot,com.alibaba.fastjson.JSONObject contextOptions,com.alibaba.fastjson.JSONObject executionOptions){this.configRoot=configRoot;budget.configure(contextOptions);this.executionOptions=executionOptions;
+        changes.setRetentionDays(executionOptions == null ? 0 : executionOptions.getIntValue("checkpointDays"));
+    }
     public com.jiyingda.codly.context.ContextBudget budget(){return budget;}
     public com.alibaba.fastjson.JSONObject executionOptions(){return executionOptions;}
     public synchronized com.jiyingda.codly.context.ProjectContext project(){
@@ -116,11 +121,16 @@ public class ConversationContext {
     public ApprovalPolicy getApprovalPolicy() { return approvalPolicy; }
 
     public boolean confirm(String tool, String arguments, String summary) {
+        return confirm(tool, arguments, summary, null, false);
+    }
+
+    public boolean confirm(String tool, String arguments, String summary,
+                           java.util.function.Supplier<String> preview, boolean changed) {
         var token = cancellation;
         if (token.isCancelled()) return false;
         ApprovalScope scope = ApprovalScope.forOperation(tool, arguments, summary, startupPath);
         boolean remembered = sessionApprovals.contains(scope.key());
-        if (approvalPolicy.approves(tool, arguments, startupPath) || remembered) {
+        if (!changed && (approvalPolicy.approves(tool, arguments, startupPath) || remembered)) {
             emitTrace(TraceEvent.of(TraceEvent.newId(), TraceEvent.Kind.APPROVAL, TraceEvent.Phase.COMPLETE,
                     remembered ? "会话授权" : "自动批准", "授权来源：" + (remembered ? scope.description() : approvalPolicy.description()) + "\n" + summary));
             return !token.isCancelled();
@@ -128,7 +138,9 @@ public class ConversationContext {
         ExecutionPermission level = ExecutionPermission.classify(tool, arguments, startupPath);
         String approvalId = TraceEvent.newId();
         emitTrace(TraceEvent.of(approvalId, TraceEvent.Kind.APPROVAL, TraceEvent.Phase.START, "等待用户批准", level.label() + "\n" + summary + "\n可记忆范围：" + scope.description()));
-        ApprovalDecision decision = confirmation.apply(new ApprovalRequest("权限级别：" + level.label() + "\n" + summary, level, scope));
+        ApprovalDecision decision = confirmation.apply(new ApprovalRequest(
+                (changed ? "文件已变化，请重新确认。\n" : "") + "权限级别：" + level.label() + "\n" + summary,
+                level, scope, preview == null ? null : preview.get()));
         boolean denied = token.isCancelled() || decision == null || decision == ApprovalDecision.DENY;
         emitTrace(TraceEvent.of(approvalId, TraceEvent.Kind.APPROVAL,
                 token.isCancelled() ? TraceEvent.Phase.CANCELLED : denied ? TraceEvent.Phase.FAILED : TraceEvent.Phase.COMPLETE,
@@ -158,7 +170,7 @@ public class ConversationContext {
             if (id == null) id = TraceEvent.newId();
             boolean failed = event.failed();
             emitTrace(TraceEvent.of(id, TraceEvent.Kind.TOOL, event.state() == ToolEvent.State.CANCELLED ? TraceEvent.Phase.CANCELLED
-                    : failed ? TraceEvent.Phase.FAILED : TraceEvent.Phase.COMPLETE, "工具调用 · " + event.name(), "\n\n返回结果\n" + event.result()));
+                    : failed ? TraceEvent.Phase.FAILED : TraceEvent.Phase.COMPLETE, "工具调用 · " + event.name(), "\n\n返回结果 · " + event.state() + "\n" + event.result()));
         }
     }
 

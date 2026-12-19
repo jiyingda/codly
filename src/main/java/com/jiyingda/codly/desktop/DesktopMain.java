@@ -20,6 +20,16 @@ public final class DesktopMain {
             try {
                 DesktopTheme.install();
                 Path workspace = resolveWorkspace(args);
+                if (args.length == 0 && (Boolean.getBoolean("codly.desktop.bundle")
+                        || java.nio.file.Files.notExists(Path.of(System.getProperty("user.home"), ".codly", "settings.json")))) {
+                    var chooser = new javax.swing.JFileChooser(Boolean.getBoolean("codly.desktop.bundle")
+                            ? System.getProperty("user.home") : workspace.toString());
+                    chooser.setDialogTitle("选择 Codly 项目目录");
+                    chooser.setFileSelectionMode(javax.swing.JFileChooser.DIRECTORIES_ONLY);
+                    chooser.setAcceptAllFileFilterUsed(false);
+                    if (chooser.showDialog(null, "打开项目") != javax.swing.JFileChooser.APPROVE_OPTION) return;
+                    workspace = chooser.getSelectedFile().toPath().toRealPath();
+                }
                 new DesktopWindow(workspace).setVisible(true);
             } catch (Exception e) {
                 JOptionPane.showMessageDialog(null, e.getMessage(), "Codly 启动失败", JOptionPane.ERROR_MESSAGE);

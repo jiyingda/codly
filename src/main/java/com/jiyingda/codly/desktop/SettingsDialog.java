@@ -23,10 +23,15 @@ final class SettingsDialog extends JDialog {
     private final JComboBox<String> provider = new JComboBox<>(new String[]{"qwen", "deepseek"});
     private final JCheckBox thinking = new JCheckBox("启用思考");
     private final Map<String, JTextField> fields = new LinkedHashMap<>();
+    private final JSpinner checkpointDays = new JSpinner(new SpinnerNumberModel(0, 0, 3650, 1));
+    private final JTextArea checks = new JTextArea(10, 45);
     private final JTextArea directories = new JTextArea(3, 45);
     private final JTextArea mcp = new JTextArea(16, 60);
     private final JTextPane preview = new JTextPane();
     private final JLabel feedback = new JLabel(" ");
+    private final JButton probeButton = new JButton("测试模型连接");
+    private ModelProbe activeProbe;
+    private boolean scanning;
     private final JButton save = new JButton("保存并应用");
     private final JButton refresh = new JButton("刷新 Skills");
     private final JButton cancel = new JButton("取消");
@@ -42,7 +47,7 @@ final class SettingsDialog extends JDialog {
     private final JLabel skillSummary = DesktopTheme.label("正在扫描…", 11, DesktopTheme.MUTED, false);
 
     SettingsDialog(JFrame owner, SettingsStore store, SettingsStore.Document document, Runnable onSaved) {
-        super(owner, "Codly 设置", true);
+        super(owner, document.original() == null ? "欢迎使用 Codly" : "Codly 设置", true);
         this.store = store;
         this.original = document;
         this.onSaved = onSaved;
@@ -54,14 +59,37 @@ final class SettingsDialog extends JDialog {
         tabs.addTab("模型", modelPanel(document.values()));
         tabs.addTab("Skills", skillsPanel(document.values()));
         tabs.addTab("MCP", mcpPanel(document.values()));
+        checks.setName("execution.checkCommands");
+        JSONObject execution = document.values().getJSONObject("execution");
+        if (execution != null) checks.setText(lines(execution.getJSONArray("checkCommands")));
+        tabs.addTab("验证", section("验证命令 · 每行一条",
+                "例如 mvn test。仅在助手实际运行相同命令时记录结果，保存不会执行命令或授予权限。",
+                new JScrollPane(checks)));
+        checkpointDays.setName("execution.checkpointDays");
+        if (execution != null) checkpointDays.setValue(execution.getIntValue("checkpointDays"));
+        JPanel retention = new JPanel(new FlowLayout(FlowLayout.LEADING));
+        retention.add(new JLabel("文件快照保留天数"));
+        retention.add(checkpointDays);
+        retention.add(new JLabel("0 表示不按时间清理，最长 3650 天"));
+        JPanel checkpoints = new JPanel(new BorderLayout());
+        checkpoints.add(section("检查点", "打开和保存会话时清理过期快照。清理后无法撤销对应修改，文件和对话不受影响。", retention),
+                BorderLayout.NORTH);
+        tabs.addTab("检查点", checkpoints);
         DesktopTheme.button(save, true);
         DesktopTheme.button(cancel, false);
         DesktopTheme.button(refresh, false);
         feedback.setFont(DesktopTheme.font(11, false));
         feedback.setForeground(DesktopTheme.MUTED);
-        feedback.setText("修改后保存，即可应用到当前会话。");
+        feedback.setName("settings.feedback");
+        feedback.setText("测试仅发送一条简短消息，可能产生少量费用。无需测试也可保存。");
+        probeButton.setName("model.probe");
+        save.setName("settings.save");
+        probeButton.addActionListener(event -> testModel());
+        DesktopTheme.button(probeButton, false);
+        tabs.addChangeListener(event -> probeButton.setVisible(tabs.getSelectedIndex() == 0));
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         actions.setOpaque(false);
+        actions.add(probeButton);
         actions.add(cancel);
         actions.add(save);
         JPanel footer = new JPanel(new BorderLayout(0, 8));
@@ -73,7 +101,7 @@ final class SettingsDialog extends JDialog {
         content.setBorder(BorderFactory.createEmptyBorder(22, 20, 16, 20));
         JPanel heading = new JPanel(new BorderLayout(0, 8));
         heading.setOpaque(false);
-        heading.add(DesktopTheme.label("设置工作台", 23, DesktopTheme.TEXT, true), BorderLayout.NORTH);
+        heading.add(DesktopTheme.label(document.original() == null ? "连接模型，开始第一个任务" : "设置工作台", 23, DesktopTheme.TEXT, true), BorderLayout.NORTH);
         JLabel location = DesktopTheme.label("配置保存在本机 · " + Config.getConfigPath(), 11, DesktopTheme.MUTED, false);
         location.setToolTipText(Config.getConfigPath());
         heading.add(location, BorderLayout.CENTER);
@@ -141,7 +169,11 @@ final class SettingsDialog extends JDialog {
         fields.get("deepseek.effort").setToolTipText("none / low / high / max，留空使用 high");
         cards.add(section("DeepSeek", "默认模型留空使用 deepseek-flash；思考强度默认为 high。", deep), "deepseek");
         layout.show(cards, (String) provider.getSelectedItem());
-        provider.addActionListener(event -> { layout.show(cards, (String) provider.getSelectedItem()); content.revalidate(); });
+        provider.addActionListener(event -> {
+            layout.show(cards, (String) provider.getSelectedItem());
+            feedback.setText("切换服务商后可重新测试。");
+            content.revalidate();
+        });
         content.add(cards);
         content.add(Box.createVerticalStrut(14));
         JPanel search = new JPanel(new GridBagLayout());
@@ -296,6 +328,7 @@ final class SettingsDialog extends JDialog {
     private void reloadSkills() {
         Set<String> enabled = skills.getRowCount() == 0 ? new LinkedHashSet<>(initiallyEnabled) : selectedSkills();
         List<String> paths = parseLines(directories.getText());
+        scanning = true;
         refresh.setEnabled(false);
         save.setEnabled(false);
         new SwingWorker<List<Skill>, Void>() {
@@ -314,8 +347,9 @@ final class SettingsDialog extends JDialog {
                     }
                     skillSummary.setText("已扫描 " + available.size() + " 个 Skill");
                 } catch (Exception e) { skillSummary.setText("无法扫描，请检查目录。"); }
+                scanning = false;
                 refresh.setEnabled(true);
-                save.setEnabled(true);
+                save.setEnabled(activeProbe == null);
             }
         }.execute();
     }
@@ -325,6 +359,14 @@ final class SettingsDialog extends JDialog {
         DesktopTheme.field(field);
         field.setName(name);
         field.setText(value == null ? "" : value);
+        if (name.startsWith("qwen.") || name.startsWith("deepseek.")) {
+            field.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+                public void insertUpdate(javax.swing.event.DocumentEvent e) { changed(); }
+                public void removeUpdate(javax.swing.event.DocumentEvent e) { changed(); }
+                public void changedUpdate(javax.swing.event.DocumentEvent e) { changed(); }
+                private void changed() { feedback.setText("配置已修改，可重新测试。测试仅发送简短消息，可能产生少量费用。"); }
+            });
+        }
         fields.put(name, field);
         return field;
     }
@@ -374,6 +416,20 @@ final class SettingsDialog extends JDialog {
         skillConfig.put("enabled", new JSONArray(new ArrayList<>(selectedSkills())));
         values.put("skills", skillConfig);
         values.put("mcpServers", SettingsStore.parseMcp(mcp.getText()));
+        JSONObject execution = values.getJSONObject("execution");
+        if (!checks.getText().isBlank() || execution != null && execution.containsKey("checkCommands")) {
+            if (execution == null) execution = new JSONObject(true);
+            execution.put("checkCommands", new JSONArray(parseLines(checks.getText())));
+            values.put("execution", execution);
+        }
+        try { checkpointDays.commitEdit(); }
+        catch (java.text.ParseException e) { throw new IllegalArgumentException("请输入 0–3650 之间的整数天数"); }
+        int days = (Integer) checkpointDays.getValue();
+        if (days > 0 || execution != null && execution.containsKey("checkpointDays")) {
+            if (execution == null) execution = new JSONObject(true);
+            execution.put("checkpointDays", days);
+            values.put("execution", execution);
+        }
         SettingsStore.validate(values);
         return values;
     }
@@ -390,11 +446,69 @@ final class SettingsDialog extends JDialog {
         return field.getText().trim();
     }
 
+    private void modelFeedback(String prefix, ModelProbe.Result result) {
+        feedback.setText(result.message());
+        if (result.field() != null) {
+            tabs.setSelectedIndex(0);
+            JTextField field = fields.get(prefix + result.field());
+            field.scrollRectToVisible(field.getVisibleRect());
+            field.requestFocusInWindow();
+        }
+    }
+
+    private void testModel() {
+        if (activeProbe != null || saving) return;
+        String selected = (String) provider.getSelectedItem();
+        String prefix = selected + ".";
+        String key = text(prefix + "key");
+        String model = text(prefix + "model");
+        if (key.isBlank()) {
+            modelFeedback(prefix, new ModelProbe.Result("key", "请填写 API Key。"));
+            return;
+        }
+        if ("qwen".equals(selected) && model.isBlank()) {
+            modelFeedback(prefix, new ModelProbe.Result("model", "请填写默认模型。"));
+            return;
+        }
+        ModelProbe probe;
+        try {
+            probe = new ModelProbe(selected, key, text(prefix + "url"), model);
+        } catch (IllegalArgumentException e) {
+            modelFeedback(prefix, new ModelProbe.Result("url", "请检查 API URL 和 API Key 格式。"));
+            return;
+        }
+        activeProbe = probe;
+        provider.setEnabled(false);
+        fields.forEach((name, field) -> field.setEditable(!name.startsWith(prefix)));
+        save.setEnabled(false);
+        probeButton.setEnabled(false);
+        feedback.setText("正在测试模型连接…");
+        new SwingWorker<ModelProbe.Result, Void>() {
+            @Override protected ModelProbe.Result doInBackground() { return probe.run(); }
+            @Override protected void done() {
+                if (!isDisplayable()) return;
+                activeProbe = null;
+                fields.values().forEach(field -> field.setEditable(true));
+                provider.setEnabled(true);
+                save.setEnabled(!scanning);
+                probeButton.setEnabled(true);
+                try { modelFeedback(prefix, get()); }
+                catch (Exception e) { feedback.setText("测试未完成，请稍后重试。"); }
+            }
+        }.execute();
+    }
+
+    @Override public void dispose() {
+        if (activeProbe != null) activeProbe.cancel();
+        super.dispose();
+    }
+
     private void save() {
         JSONObject values;
         try { values = collect(); }
         catch (IllegalArgumentException e) { feedback.setText(e.getMessage()); return; }
         saving = true;
+        probeButton.setEnabled(false);
         save.setEnabled(false);
         cancel.setEnabled(false);
         refresh.setEnabled(false);
@@ -412,6 +526,7 @@ final class SettingsDialog extends JDialog {
                     onSaved.run();
                 } catch (Exception e) {
                     saving = false;
+                    probeButton.setEnabled(true);
                     save.setEnabled(true);
                     cancel.setEnabled(true);
                     refresh.setEnabled(true);

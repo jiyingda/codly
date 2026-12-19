@@ -53,28 +53,34 @@ public final class ProjectContext {
         for(Reference reference:references(input))if(reference.start()==0&&Files.size(secureFile(reference))>MAX_ATTACHMENT)return reference;
         return null;
     }
+    /** 桌面预览与发送共用路径、大小、编码和范围校验。 */
+    public String attachmentText(Reference reference) throws IOException {
+        Path path=secureFile(reference);String text;
+        if(reference.start()==0) {
+            if(Files.size(path)>MAX_ATTACHMENT)throw new LargeFile(reference);
+            byte[] bytes=Files.readAllBytes(path);
+            try{text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();}
+            catch(CharacterCodingException error){throw new IllegalArgumentException("文件不是 UTF-8 文本，请选择文本文件："+reference.path());}
+        } else {
+            StringBuilder selected=new StringBuilder();int number=1;boolean any=false;
+            try(BufferedReader reader=Files.newBufferedReader(path)) {
+                char[] buffer=new char[4096];int count;
+                outer:while((count=reader.read(buffer))!=-1)for(int i=0;i<count;i++){
+                    char c=buffer[i];if(number>=reference.start()){selected.append(c);any=true;}
+                    if(selected.length()>MAX_ATTACHMENT)throw new IllegalArgumentException("所选范围超过 64KB，请缩小行范围");
+                    if(c=='\n'&&++number>reference.end())break outer;
+                }
+            }
+            if(!any||number<reference.start())throw new IllegalArgumentException("文件行范围超出文件末尾："+reference.path());text=selected.toString();
+        }
+        if(text.indexOf('\0')>=0)throw new IllegalArgumentException("不支持附加二进制文件："+reference.path());
+        return text;
+    }
+
     public Prepared prepare(String input)throws IOException {
         StringBuilder result=new StringBuilder(input);List<String> attached=new ArrayList<>();int chars=0;
         for(Reference reference:references(input)) {
-            Path path=secureFile(reference);String text;
-            if(reference.start()==0) {
-                if(Files.size(path)>MAX_ATTACHMENT)throw new LargeFile(reference);
-                byte[] bytes=Files.readAllBytes(path);
-                try{text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();}
-                catch(CharacterCodingException error){throw new IllegalArgumentException("文件不是 UTF-8 文本，请选择文本文件："+reference.path());}
-            } else {
-                StringBuilder selected=new StringBuilder();int number=1;boolean any=false;
-                try(BufferedReader reader=Files.newBufferedReader(path)) {
-                    char[] buffer=new char[4096];int count;
-                    outer:while((count=reader.read(buffer))!=-1)for(int i=0;i<count;i++){
-                        char c=buffer[i];if(number>=reference.start()){selected.append(c);any=true;}
-                        if(selected.length()>MAX_ATTACHMENT)throw new IllegalArgumentException("所选范围超过 64KB，请缩小行范围");
-                        if(c=='\n'&&++number>reference.end())break outer;
-                    }
-                }
-                if(!any||number<reference.start())throw new IllegalArgumentException("文件行范围超出文件末尾："+reference.path());text=selected.toString();
-            }
-            if(text.indexOf('\0')>=0)throw new IllegalArgumentException("不支持附加二进制文件："+reference.path());
+            String text=attachmentText(reference);
             chars+=text.length();if(chars>MAX_ATTACHMENT*4)throw new IllegalArgumentException("附加文件总量超过 256KB，请减少文件或缩小行范围");
             String label=reference.path()+(reference.start()>0?"#"+reference.start()+"-"+reference.end():"");attached.add(label);
             result.append("\n\n## Attached file: ").append(label).append("\n<file_content>\n").append(text).append("\n</file_content>");

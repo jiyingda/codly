@@ -7,6 +7,8 @@
 package com.jiyingda.codly.function;
 
 import com.jiyingda.codly.core.ConversationContext;
+import com.jiyingda.codly.core.ToolResult;
+import com.jiyingda.codly.core.ToolEvent;
 import com.jiyingda.codly.data.Tool;
 
 import java.util.ArrayList;
@@ -103,20 +105,28 @@ public class FunctionManager {
      * @return 执行结果；若用户拒绝则返回拒绝提示
      */
     public String execute(String functionName, String argsJson, ConversationContext ctx) {
+        return executeResult(functionName, argsJson, ctx).text();
+    }
+
+    public ToolResult executeResult(String functionName, String argsJson, ConversationContext ctx) {
         FunctionCallApi functionCallApi = getFunction(functionName);
         if (functionCallApi == null) {
-            return "未知的函数：" + functionName;
+            return ToolResult.failure("未知的函数：" + functionName);
         }
 
+        if (ctx.changes().enabled() && (functionCallApi instanceof EditFileFunctionCall
+                || functionCallApi instanceof WriteFileFunctionCall)) {
+            return WorkspaceFile.approveAndExecute(ctx, functionCallApi, argsJson);
+        }
         if (functionCallApi.requiresConfirmation()) {
             String summary = functionCallApi.confirmationSummary(argsJson);
             boolean allowed = ctx.confirm(functionName, argsJson, summary);
             if (!allowed) {
-                return "用户拒绝执行此操作";
+                return new ToolResult(ToolEvent.State.DENIED, "用户拒绝执行此操作");
             }
         }
 
-        return functionCallApi.execute(argsJson, ctx);
+        return functionCallApi.executeResult(argsJson, ctx);
     }
 
     /**

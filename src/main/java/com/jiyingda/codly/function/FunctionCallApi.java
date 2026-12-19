@@ -7,6 +7,7 @@
 package com.jiyingda.codly.function;
 
 import com.jiyingda.codly.core.ConversationContext;
+import com.jiyingda.codly.core.ToolResult;
 import com.jiyingda.codly.data.Parameters;
 
 /**
@@ -47,6 +48,10 @@ public interface FunctionCallApi {
      * @return 执行结果
      */
     String execute(String argsJson, ConversationContext ctx);
+
+    default ToolResult executeResult(String argsJson, ConversationContext ctx) {
+        return ToolResult.success(execute(argsJson, ctx));
+    }
 
     /**
      * 是否需要用户二次确认才能执行（写操作、危险操作应返回 true）

@@ -9,9 +9,9 @@ package com.jiyingda.codly.function;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.TypeReference;
 import com.jiyingda.codly.core.ConversationContext;
+import com.jiyingda.codly.core.ToolResult;
 import com.jiyingda.codly.data.Parameters;
 
-import java.nio.file.Path;
 import java.util.Map;
 import java.util.Objects;
 
@@ -63,69 +63,18 @@ public class EditFileFunctionCall implements FunctionCallApi {
 
     @Override
     public String execute(String argsJson, ConversationContext ctx) {
+        return executeResult(argsJson, ctx).text();
+    }
+
+    @Override
+    public ToolResult executeResult(String argsJson, ConversationContext ctx) {
         try {
-            Map<String, String> args = JSON.parseObject(argsJson, new TypeReference<>() {});
-            if (args == null) {
-                return "参数解析失败";
-            }
-            String filePath = args.get("filePath");
-            String oldText = args.get("oldText");
-            String newText = args.get("newText");
-            return editFile(filePath, oldText, newText, ctx.getStartupPath());
-        } catch (Exception e) {
-            return "执行 edit_file 失败：" + e.getMessage();
+            var args = JSON.parseObject(argsJson);
+            if (args == null) return ToolResult.failure("参数解析失败");
+            var file = new WorkspaceFile(ctx, args.getString("filePath"));
+            return file.edit(args.getString("oldText"), args.getString("newText"));
+        } catch (java.io.IOException | RuntimeException e) {
+            return ToolResult.failure("执行 " + getName() + " 失败：" + e.getMessage());
         }
-    }
-
-    static String editFile(String filePath, String oldText, String newText, Path workspaceRoot) {
-        if (filePath == null || filePath.isBlank()) {
-            return "未提供 filePath 参数";
-        }
-        if (oldText == null || oldText.isEmpty()) {
-            return "未提供 oldText 参数";
-        }
-        if (newText == null) {
-            return "未提供 newText 参数";
-        }
-
-        String content = ReadFileFunctionCall.readFile(filePath, workspaceRoot);
-
-        // readFile 在失败时返回以特定前缀开头的错误信息，检测是否出错
-        if (isReadError(content)) {
-            return content;
-        }
-
-        int firstIndex = content.indexOf(oldText);
-        if (firstIndex == -1) {
-            return "未找到要替换的文本，请检查 oldText 是否正确";
-        }
-
-        int secondIndex = content.indexOf(oldText, firstIndex + 1);
-        if (secondIndex != -1) {
-            return "oldText 在文件中出现了多次，请提供更多上下文以确保唯一匹配";
-        }
-
-        String newContent = content.substring(0, firstIndex) + newText + content.substring(firstIndex + oldText.length());
-
-        String result = WriteFileFunctionCall.writeFile(filePath, newContent, false, workspaceRoot);
-        if (result != null && result.startsWith("写入成功")) {
-            return "编辑成功：" + filePath;
-        }
-        return result;
-    }
-
-    private static boolean isReadError(String content) {
-        if (content == null) {
-            return true;
-        }
-        return content.startsWith("未提供")
-                || content.startsWith("不允许")
-                || content.startsWith("文件不存在")
-                || content.startsWith("文件过大")
-                || content.startsWith("疑似二进制")
-                || content.startsWith("只能读取")
-                || content.startsWith("没有权限")
-                || content.startsWith("读取文件失败")
-                || content.startsWith("文件路径非法");
     }
 }

@@ -84,6 +84,7 @@ public final class ChatSession implements AutoCloseable {
                                     Consumer<ToolEvent> tools, Consumer<TraceEvent> trace) {
         if (closed) throw new IllegalStateException("会话已关闭");
         if (input == null || input.isBlank()) throw new IllegalArgumentException("消息不能为空");
+        context.changes().begin();
         context.beginTurn(cancellation);
         if (cancellation.isCancelled()) { context.endTurn(cancellation); return ""; }
         context.setToolEvents(tools);
@@ -136,9 +137,42 @@ public final class ChatSession implements AutoCloseable {
         }
         var activeSkills = context.getActiveSkills();
         lifecycle.newConversation();
+        context.changes().reset(0);
         context.switchWorkspace(target);
         context.replaceActiveSkills(activeSkills);
     }
+
+    /** 手动复验只运行本会话已登记且仍在配置中的命令，不新增对话轮次。 */
+    public synchronized ToolResult rerunCheck(ChangeJournal.CheckResult check, CancellationToken token,
+                                              Consumer<TraceEvent> trace) {
+        if (closed) throw new IllegalStateException("会话已关闭");
+        if (!context.changes().canRerun(check)
+                || !(context.executionOptions().get("checkCommands") instanceof java.util.List<?> commands)
+                || !commands.contains(check.command())) {
+            return ToolResult.failure("检查已移除或仍在运行，请刷新并核对验证配置");
+        }
+        var bash = new com.jiyingda.codly.function.ExecBashFunctionCall();
+        String args = com.alibaba.fastjson.JSON.toJSONString(java.util.Map.of("command", check.command()));
+        var previous = context.traceListener();
+        context.beginTurn(token);
+        context.setTraceEvents(trace);
+        try {
+            if (!context.confirm(bash.getName(), args, bash.confirmationSummary(args))) {
+                return token.isCancelled() ? new ToolResult(ToolEvent.State.CANCELLED, "已取消验证")
+                        : new ToolResult(ToolEvent.State.DENIED, "验证未获批准");
+            }
+            String id = TraceEvent.newId();
+            context.emitTool(new ToolEvent(id, bash.getName(), args, null, ToolEvent.State.REQUESTED));
+            ToolResult result = bash.executeResult(args, context);
+            context.emitTool(new ToolEvent(id, bash.getName(), args, result.text(), result.state()));
+            return result;
+        } finally {
+            context.setTraceEvents(previous);
+            context.endTurn(token);
+        }
+    }
+
+    public ChangeJournal changes() { return context.changes(); }
 
     public synchronized Path getWorkspace() { return context.getStartupPath(); }
 
@@ -185,6 +219,15 @@ public final class ChatSession implements AutoCloseable {
         context.budget().used(context.getLlmClient().estimateRequestTokens(context,messages));
     }
 
+    public synchronized String desktopContext() throws java.io.IOException {
+        String skills = String.join("、", context.getActiveSkills().stream().map(skill -> skill.getName()).toList());
+        refreshContextBudget();
+        var project = context.project();
+        String rules = project == null ? "" : project.ruleSection();
+        return "已启用技能：" + (skills.isBlank() ? "无" : skills) + "\n\n" + context.budget().describe(getModel())
+                + (rules.isBlank() ? "\n\n未加载项目规则" : rules);
+    }
+
     public synchronized String contextInfo() throws java.io.IOException {
         refreshContextBudget();
         StringBuilder text=new StringBuilder(context.budget().describe(getModel()));var project=context.project();
@@ -218,6 +261,12 @@ public final class ChatSession implements AutoCloseable {
         var skills = context.getActiveSkills();
         var messages = com.alibaba.fastjson.JSON.parseArray(com.alibaba.fastjson.JSON.toJSONString(record.messages()), Message.class);
         lifecycle.restoreConversation(messages, record.sessionFile());
+        if (context.changes().enabled() && record.checkpoints() != null && target.toString().equals(record.workspace())) {
+            var checkpoints = record.checkpoints().stream().map(edit -> edit.createdAt() > 0 ? edit
+                    : new ChangeJournal.Edit(edit.turn(), edit.toolId(), edit.path(), edit.before(), edit.after(),
+                    record.updatedAt().toEpochMilli())).toList();
+            context.changes().restore(record.turns().size(), checkpoints);
+        } else context.changes().reset(record.turns().size());
         context.switchWorkspace(target);
         context.replaceActiveSkills(skills);
         if (Objects.equals(record.provider(), getProviderId()) && record.model() != null && !record.model().isBlank()

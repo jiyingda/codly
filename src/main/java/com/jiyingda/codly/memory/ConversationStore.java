@@ -33,8 +33,12 @@ public final class ConversationStore {
     public synchronized void save(ConversationRecord record) throws IOException {
         Path target = file(record.id());
         if (Files.isSymbolicLink(target)) throw new IOException("不能写入符号链接对话文件");
+        var checkpoints = record.checkpoints();
         if (Files.exists(target)) {
             ConversationRecord previous = read(target);
+            if (checkpoints == null && Objects.equals(previous.workspace(), record.workspace())) {
+                checkpoints = previous.checkpoints();
+            }
             if (previous.updatedAt().isAfter(record.updatedAt())) return;
         }
         JSONObject value = new JSONObject(true);
@@ -54,6 +58,7 @@ public final class ConversationStore {
             trace.add(node);
         }
         value.put("trace", trace);
+        if (checkpoints != null) value.put("checkpoints", checkpoints);
         value.put("sessionFile", record.sessionFile());
         Files.createDirectories(directory);
         Path temporary = Files.createTempFile(directory, ".conversation-", ".tmp");
@@ -131,7 +136,8 @@ public final class ConversationStore {
             return new ConversationRecord(id, value.getString("title"), workspace, value.getString("provider"), value.getString("model"),
                     ThinkingDepth.valueOf(value.getString("thinkingDepth")), Instant.parse(value.getString("createdAt")), Instant.parse(value.getString("updatedAt")),
                     value.getJSONArray("messages").toJavaList(Message.class), value.getJSONArray("turns").toJavaList(ConversationRecord.Turn.class),
-                    trace, value.getString("sessionFile"));
+                    trace, value.getString("sessionFile"), value.getJSONArray("checkpoints") == null ? List.of()
+                            : value.getJSONArray("checkpoints").toJavaList(com.jiyingda.codly.core.ChangeJournal.Edit.class));
         } catch (RuntimeException e) { throw new IOException("对话文件格式无效：" + path.getFileName()); }
     }
 

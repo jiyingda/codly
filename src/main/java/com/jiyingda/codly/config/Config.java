@@ -23,10 +23,10 @@ public class Config {
     /** provider 取值：DeepSeek */
     public static final String PROVIDER_DEEPSEEK = "deepseek";
 
-    private static final String DEFAULT_API_URL_QWEN =
+    public static final String DEFAULT_API_URL_QWEN =
         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
-    private static final String DEFAULT_API_URL_DEEPSEEK = "https://api.deepseek.com/chat/completions";
-    private static final String DEFAULT_DEEPSEEK_MODEL = "deepseek-flash";
+    public static final String DEFAULT_API_URL_DEEPSEEK = "https://api.deepseek.com/chat/completions";
+    public static final String DEFAULT_DEEPSEEK_MODEL = "deepseek-flash";
     private static final String DEFAULT_DEEPSEEK_REASONING_EFFORT = "high";
 
     private String provider;
