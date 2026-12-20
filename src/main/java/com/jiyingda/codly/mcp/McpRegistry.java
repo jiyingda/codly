@@ -1,5 +1,7 @@
 package com.jiyingda.codly.mcp;
 
+import com.jiyingda.codly.core.ToolResult;
+
 import com.alibaba.fastjson.*;
 import com.jiyingda.codly.config.SettingsStore;
 import com.jiyingda.codly.core.*;
@@ -93,6 +95,10 @@ public final class McpRegistry implements AutoCloseable {
         }
         @Override public String confirmationSummary(String args) { return "MCP 服务器：" + server + "\n工具：" + remote + "\n参数：" + args; }
         @Override public String execute(String args, ConversationContext context) {
+            return executeResult(args, context).text();
+        }
+
+        @Override public ToolResult executeResult(String args, ConversationContext context) {
             try {
                 JSONObject arguments = JSON.parseObject(args);
                 if (arguments == null) throw new IllegalArgumentException("工具参数必须为 JSON 对象");
@@ -102,8 +108,8 @@ public final class McpRegistry implements AutoCloseable {
                 if (content != null) for (Object raw : content) if (raw instanceof JSONObject item && ("image".equals(item.getString("type")) || "audio".equals(item.getString("type")))) {
                     item.remove("data"); item.put("note", "当前对话仅展示文本结果，二进制内容已省略");
                 }
-                return JSON.toJSONString(result);
-            } catch (RuntimeException error) { return "MCP 工具执行失败：" + client.redact(error.getMessage()); }
+                return result.getBooleanValue("isError") ? ToolResult.failure(JSON.toJSONString(result)) : ToolResult.success(JSON.toJSONString(result));
+            } catch (RuntimeException error) { return ToolResult.failure("MCP 工具执行失败：" + client.redact(error.getMessage())); }
         }
     }
 }

@@ -121,7 +121,7 @@ java -jar target/codly-1.0-SNAPSHOT.jar --desktop /path/to/project
 - “停止”取消当前模型请求或 Bash 进程；已完成的文件修改不会回滚。
 - 关闭窗口时保存会话并执行原有长期记忆提取；配置继续使用 `~/.codly/settings.json`。
 
-桌面采用项目侧栏、消息卡片和固定输入区，并提供“对话”“变更”“轨迹”三个标签页。对话页仅展示用户消息与最终回复，执行期间显示“正在思考”“正在调用 Bash”等临时状态，中间说明、思考正文和命令结果统一放入轨迹。助手回答支持基础 Markdown
+桌面采用项目侧栏、消息卡片和固定输入区，并提供“对话”“变更”“轨迹”“任务”四个标签页。对话页仅展示用户消息与最终回复，执行期间显示“正在思考”“正在调用 Bash”等临时状态，中间说明、思考正文和命令结果统一放入轨迹。助手回答支持基础 Markdown
 （标题、列表、粗体、行内代码、围栏代码块）和正文复制。向上阅读时保留位置，可点击“回到最新消息”。
 对话区仅纵向滚动；长链接、路径和代码自动软换行，复制仍保留原文本。短消息气泡按内容收窄，正文在宽屏下限制行宽并居中，缩小窗口时自动适配。
 正文使用 16 号字、代码 14 号字，标题分级展示；消息与输入区共用最大 860 像素的内容列。侧栏区分工作区、当前对话和历史记录，辅助信息采用较小字号。
@@ -141,7 +141,7 @@ java -jar target/codly-1.0-SNAPSHOT.jar --desktop /path/to/project
 - 新会话首次发送前，桌面记录当时已有变更的路径。详情中的「已有改动」和「有工具写入」是路径级标记，两者可以同时出现。恢复旧会话时不补推初始状态，无法归属的标为「来源待确认」。非 Git 项目仍可使用单轮和会话差异。
 - 选中已结束的验证条目，点击「重新验证」可在当前工作区再次执行。沿用当前审批策略，不请求模型或新增对话轮次。已从设置移除、仍在执行中的命令不会重复启动。结果记入当前轮次，汇总取每条命令最近一次结果。
 - 点击验证条目查看退出码、耗时、文件工具版本号、日志路径和末尾 16000 个字符。后台命令可点击「刷新」查看新状态。通过表示命令退出码为 0。后续文件工具写入后，先前的结果标记为已过期。
-- 桌面端只追踪 `write_file`、`edit_file` 成功写入。Bash、MCP、手动修改不在跟踪范围内，也不会触发验证过期。验证命令的结果仅在当前活动会话中展示。
+- 桌面端只追踪 `write_file`、`edit_file` 成功写入。Bash、MCP、手动修改不在跟踪范围内，也不会触发验证过期。验证记录随会话保存。重新打开历史时，旧结果标记为过期，需重新执行检查。
 - 选用「请求批准」时，文件审批弹窗会展示预览。审批期间原文变化会重新计算并请求确认，若无法匹配或持续变化则停止写入。自动批准的操作不会弹窗。
 - 「变更」页选择具体轮次后可「撤销本轮」，也可选中文件后「撤销此文件」。确认后恢复该轮写入前的内容，删除该轮新建且内容未变的文件，保留对话和 Git 暂存区。撤销按文件执行，冲突文件保留并列出原因，其他文件仍可恢复。后续轮次修改过同一文件时需从后往前撤销。
 - 文件检查点随会话保存在本地 `~/.codly/conversations/`，包含写入前后的原文，可能含敏感内容。重新打开原工作区的历史会话后可查看并撤销已记录的变更。旧会话不补建快照。
@@ -293,9 +293,18 @@ codly --continue        # 继续当前工作区最近的历史
 /permissions ask        请求批准（CLI 默认）
 /permissions assisted   帮我批准
 /permissions full       完全授权
+/plan <目标>            生成只读计划
+/plan                   查看步骤、预算和实际工具结果
+/continue [步骤序号]    确认计划或从指定步骤继续
+/plan --end             结束计划并清除排队要求，保留对话和文件
 /trace                  按时间列出当前对话轨迹
 /trace <序号>           查看某条轨迹的完整提示词、命令及结果
 /trace all              查看全部轨迹详情
+/diff                   查看会话文件差异和验证摘要
+/diff --turn 2 "a b.js" 查看第 2 轮指定文件的差异
+/undo                   撤销最后一轮的文件变更
+/undo --turn 2 src/a.js 撤销第 2 轮对指定文件的修改
+/rewind 2 [文件]        将文件恢复到第 2 轮结束时，保留对话
 /context                查看上下文估算、剩余预算和 AGENTS.md 作用域
 /mcp [status|reconnect] 查看 MCP 状态、工具数量，或从最新配置重新连接
 /tasks                  列出本进程任务及可读取的历史任务
@@ -311,19 +320,19 @@ codly --continue        # 继续当前工作区最近的历史
 /gen-skill              根据最近的对话自动生成一个 skill
 /skill                  交互式选择并激活 skill（↑↓ 选择，Enter 确认）
 /skill-<name>           直接激活指定 skill
-/kb                     打印 INDEX.md（无知识包时显示提示）
-/kb show <name>         打印某知识包 KNOWLEDGE.md 全文
-/kb section <name> <s>  打印某节（s = positioning|concepts|relations|flows|diff|pending|sources）
-/kb search <query>      关键字检索全部知识包
-/kb scaffold <name> "<system>"  生成空骨架知识包
-/kb status <name> <s>   修改 frontmatter status（draft|reviewed|stale）
-/kb delete <name>       删除整个知识包目录（带确认）
-/kb reload              重新扫描 ~/.codly/knowledge/ 并重建索引
 /sysinfo                显示当前系统与项目环境信息
 /sysinfo refresh        强制重新采集系统信息
 /quit                   退出程序
 /exit                   退出程序
 ```
+
+### CLI 文件审查与恢复
+
+`/diff` 和 `/undo` 的 `--turn` 与文件参数均可省略。轮次从 1 开始。路径相对于会话工作区，包含空格时加引号。文件筛选只影响差异，检查结果仍按轮次或整个会话列出。历史验证记录重新打开后标记为过期。
+
+文件审批时可预览补丁。CLI 与桌面共用文件检查点，覆盖成功的 `write_file` 和 `edit_file` 写入。Bash、MCP 和外部编辑不纳入撤销范围。恢复历史时仅在原工作区加载检查点。
+
+`/undo` 和 `/rewind` 先列出待恢复或删除的文件，即使完全授权也需输入 `y` 或 `yes`。直接回车取消。后续轮次改过同一文件时，先撤销后续修改或使用 `/rewind`。快照缺失、写入不连续或文件与记录不符时跳过该文件。恢复不改写对话和 Git 暂存区。
 
 终端快捷键：
 - 运行中 `Ctrl+C` 取消当前请求或工具，保留会话并返回输入区。
@@ -335,6 +344,20 @@ codly --continue        # 继续当前工作区最近的历史
 - `Ctrl+U` 清空当前输入行。
 
 需要批准的操作可选 `y` 仅本次允许、`a` 本会话同类操作允许、`n` / 回车拒绝。提示会展示实际可记忆范围；新对话清空临时授权。批准提示中按 `Ctrl+C` 会取消当前轮次。
+
+## 规划与续跑
+
+桌面端在输入框填写目标，进入「任务」点击「生成计划」。CLI 例如输入 `/plan 修复登录失败并补回归测试`。规划阶段只允许 `read_file`、`search_file` 和 `update_plan`，完全授权也不能在规划阶段写入。普通消息可继续调整。桌面点击「确认执行 / 继续」或 CLI 输入 `/continue` 后，按当前权限策略执行。
+
+- 「任务」上半部分显示目标和模型通过 `update_plan` 维护的步骤，下半部分显示最近 16 条执行记录。步骤数不代表验证通过。
+- 「重试步骤」和 `/continue 2` 让模型从第 2 步重新评估后继续，不会回滚文件。「结束计划」和 `/plan --end` 清除计划和待处理要求，保留对话、文件和后台进程。
+- 执行中可到「任务」输入文字后点击「追加要求」。交互终端在工具请求前检查以 `+` 开头的输入，例如 `+只修改测试文件`。追加要求在下一次模型请求中生效。已经启动的命令不会被追溯取消。若本轮已经结束，使用「继续」处理待办要求。
+- 停止或正常退出后，重新打开相同工作区的历史会话可以继续。CLI 用 `/resume <ID>` 恢复后输入 `/continue`。命令行参数 `--continue` 只选择当前目录最近的会话。恢复不会自动重放工具。
+- 归档按文件锁和读取版本提交。另一窗口已更新同一会话时，旧版本保存会被拒绝。该保护只作用于会话归档，不锁定项目文件。
+- 模型流需要正常的 `[DONE]` 结束标记。断流、错误帧、长度截断、重复调用 ID、参数 JSON 不完整会终止当前响应。此前已完成的写入保留，可从变更页或 `/diff` 查看。
+- 同一批相邻的本地文件读取和文件名搜索最多并行 4 个，工具回复按原顺序返回。读缓存只在本轮使用，比较文件标识、大小和修改时间，遇到其他工具就清空。文件编辑和审批仍直接读取磁盘。
+- `read_file` 可以通过 `startLine` 和 `endLine` 分段读取 16MB 以内的 UTF-8 文件，每次最多 1000 行、64KB。按行读取不会放宽编辑大小限制。
+- 普通模型日志记录请求标识、用途、模型、耗时和可用的 Token 统计。完整请求、工具输出和文件快照仍可能保存在本机归档及任务日志中，分享前请检查敏感信息。
 
 ## 文件、项目规则与上下文
 
@@ -367,10 +390,17 @@ Git 项目遵循 Git 忽略规则（包括全局排除和 `.git/info/exclude`）
   "execution": {
     "timeoutSeconds": 120,
     "backgroundTimeoutSeconds": 86400,
+    "maxRequests": 50,
+    "maxToolCalls": 150,
+    "maxTurnSeconds": 1800,
+    "maxRepeatedBatches": 5,
+    "maxTokens": 0,
     "outputLimit": 30000
   }
 }
 ```
+
+桌面端可在「设置 → 执行预算」修改上述单轮上限。请求次数与工具调用数分开统计。连续 3 次相同工具和参数失败会暂停，连续相同的工具批次超过 `maxRepeatedBatches` 也会暂停。`maxTokens` 默认为 0，表示不设上限。非零时按主任务返回的累计用量，在下一批工具执行前检查，缺少用量时暂停。单次请求仍可能超出设定值，辅助请求不计入这个上限。
 
 接近容量时自动总结较早对话，保留近期消息和任务目标、决策与下一步；工具回合过长时保留结果摘要。
 总结失败且仍在输入预算内会继续；超出预算会明确停止，避免发出过大的请求。
@@ -417,6 +447,14 @@ codly resume <ID> -p '继续任务'
 
 `--output-format` 支持 `text`（只输出最终回答）、`json`（单个结果对象）、`jsonl`（事件流，别名 `stream-json`）。
 JSON 结果包含 `ok`、`exitCode`、`response`、会话与工作区、usage 和耗时；JSONL 包含 `init/message/thinking/tool_use/tool_output/tool_result/error/result` 等事件，最后的 `result` 是最终结果。思考事件仅包含状态。
+
+已执行的本轮任务在 JSON 和 JSONL 最终结果中提供以下字段。
+
+- `task` 包含任务阶段、步骤和完成数。`tools` 分别统计已返回、未成功、已转后台的调用。
+- `verification` 区分 `NOT_RUN`、`INCOMPLETE`、`RUNNING`、`STALE`、`FAILED`、`PASSED`。`unrunChecks` 列出已配置但本轮没有执行记录的命令。
+- `changes` 列出文件路径、增删行数和 `counted`。为 false 时行数未知。最终结果不附带补丁正文。
+- `checks` 按执行顺序列出匹配 `execution.checkCommands` 的检查，包含命令、状态、文件版本、过期标记、退出码、耗时和日志路径。空数组表示本轮没有记录到检查。
+- `ok` 和顶层 `exitCode` 表示 CLI 执行结果。判断某项检查是否通过，需要找到该命令最后一次记录，确认 `state=COMPLETED`、`exitCode=0` 且 `stale=false`。
 stdout 只写所选格式，诊断写 stderr；非交互模式不弹批准提示，未获当前策略批准的操作返回拒绝状态。正常退出停止后台任务，JSON 结果中提供停止数量。
 
 | 退出码 | 含义 |
@@ -444,33 +482,6 @@ stdout 只写所选格式，诊断写 stderr；非交互模式不弹批准提示
 | `task_status` / `task_output` / `task_stop` | 查询当前工作区任务、分页读取输出、停止任务 |
 | `system_info` | 读取系统和运行环境信息 |
 | `web_search` | 通过通义搜索 API 搜索互联网内容 |
-| `kb_list` | 列出 ~/.codly/knowledge/ 下全部已加载的知识包 |
-| `kb_search` | 跨所有知识包做关键字检索（节级粒度，TF 打分） |
-| `kb_read` | 读取指定知识包 KNOWLEDGE.md 全文（>32KB 拒绝） |
-| `kb_section` | 读取指定知识包的某节（positioning/concepts/relations/flows/diff/pending/sources） |
-| `kb_sources` | 读取指定知识包的 sources.json 原文（追溯 Confluence pageId） |
-
-## 知识库（Knowledge Packs）
-
-Codly 在 `~/.codly/knowledge/` 下加载与 [skill-kit/extract-system-knowledge](https://github.com/) 完全对齐的"系统知识包"：
-
-```
-~/.codly/knowledge/
-├── INDEX.md                      # 由 Codly 自动维护的总索引
-└── <name>-knowledge/
-    ├── KNOWLEDGE.md              # frontmatter 7 字段 + 7 节固定正文
-    └── sources.json              # schema_version=1 的原始资料索引
-```
-
-KNOWLEDGE.md frontmatter 字段白名单：`name / system / description / generated_at / generator / code_anchors[] / status`。
-正文 7 节：系统定位 / 概念表 / 系统关系 / 核心流程 / 文档 vs 代码差异 / 未覆盖 / 出处索引。
-
-启动时 Codly 会扫描全部知识包并构建关键字倒排索引，把"目录"段（pack 名 + system + description + status）注入 system prompt；模型按需调用 `kb_search` / `kb_section` / `kb_read` / `kb_sources` 工具检索具体内容。
-
-知识包的产出路径推荐两种：
-
-- 在 Cursor 中使用 `extract-system-knowledge` skill 生成后落到 `~/.codly/knowledge/`
-- 直接 `/kb scaffold <name> "<system 描述>"` 生成空骨架后手工补充正文
 
 ## 安全边界与注意事项
 

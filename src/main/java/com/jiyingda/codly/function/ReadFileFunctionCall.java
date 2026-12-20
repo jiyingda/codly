@@ -20,6 +20,8 @@ public class ReadFileFunctionCall implements FunctionCallApi {
 
     private static final Parameters PARAMETERS = Parameters.create()
             .addProperty("filePath", "string", "启动目录内文件路径，支持相对路径或绝对路径")
+            .addProperty("startLine", "integer", "起始行，从 1 开始。大文件请分段读取")
+            .addProperty("endLine", "integer", "结束行，含本行，默认读取 200 行")
             .addRequired("filePath");
 
     @Override
@@ -48,7 +50,9 @@ public class ReadFileFunctionCall implements FunctionCallApi {
             var args = JSON.parseObject(argsJson);
             if (args == null) return ToolResult.failure("参数解析失败");
             var file = new WorkspaceFile(ctx, args.getString("filePath"));
-            return file.read();
+            if (!args.containsKey("startLine") && !args.containsKey("endLine")) return file.read();
+            int start = args.containsKey("startLine") ? args.getIntValue("startLine") : 1;
+            return file.readLines(start, args.containsKey("endLine") ? args.getIntValue("endLine") : start + 199);
         } catch (java.io.IOException | RuntimeException e) {
             return ToolResult.failure("执行 " + getName() + " 失败：" + e.getMessage());
         }

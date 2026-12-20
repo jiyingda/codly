@@ -101,16 +101,119 @@ public final class CliController implements CliActions {
         try {
             terminal.setAttributes(running);
             var archiveTrace=history.traceSink();
-            session.send(input, display::token, token, display::tool, event->{archiveTrace.accept(event);if(event.title().equals("附加文件"))display.line("已附加："+event.detail());if(event.title().contains("自动压缩"))display.line(event.title()+"："+event.detail());});
+            session.send(input, display::token, token, this::onTool, event->{archiveTrace.accept(event);if(event.title().equals("附加文件"))display.line("已附加："+event.detail());if(event.title().contains("自动压缩"))display.line(event.title()+"："+event.detail());});
         } catch (RuntimeException error) { failure = error; }
         finally {
             // 先恢复终端输入模式，再把信号所有权交还给 JLine。
             terminal.setAttributes(previousAttributes);
             terminal.handle(Terminal.Signal.INT, previousHandler); active.set(null);
-            String answer = display.finish(token.isCancelled(), failure);
+            String answer = display.finish(token.isCancelled() && !token.isExpired(), failure);
+            if (session.changes().hasCurrent()) display.line(session.changes().currentSummary());
+            if (session.progress().planning()) display.line("规划阶段仅可读取项目。输入 /continue 确认执行，或继续提出调整。");
             history.addTurn(input, answer, token.isCancelled() ? "已停止" : failure != null ? "请求失败" : "已完成");
             history.save();
         }
+    }
+
+    // 只在工具边界读取明确以 + 开头的补充要求，不与审批共用并发读线程。
+    private void onTool(ToolEvent event) {
+        display.tool(event);
+        if (event.state() == ToolEvent.State.REQUESTED) {
+            var progress = session.progress().snapshot();
+            display.budget("步骤 " + progress.completed() + "/" + progress.steps().size() + " · " + session.progress().budget());
+        }
+        if (event.state() != ToolEvent.State.REQUESTED || input == null || System.console() == null) return;
+        try {
+            if (terminal.reader().peek(1) != '+') return;
+            String line = auxiliary("追加要求 > ").strip();
+            if (line.startsWith("+") && session.progress().queue(line.substring(1).strip()))
+                display.line("要求已排队，下一次模型请求时生效。");
+            else display.line("未追加要求。");
+        } catch (UserInterruptException | EndOfFileException error) {
+            cancelActive();
+        } catch (IOException error) {
+            display.line("无法读取追加要求。");
+        }
+    }
+
+    @Override public void plan(String goal) {
+        if (goal != null && goal.isBlank()) {
+            display.line(session.progress().describe());
+            return;
+        }
+        if (goal == null && session.changes().turn() == 0) {
+            display.line("当前没有可继续的任务。");
+            return;
+        }
+        try {
+            String message = goal == null ? "/continue" : chooseFileRanges("/plan " + goal);
+            if (message != null) turn(message);
+        } catch (IOException error) {
+            display.line("操作失败：" + error.getMessage());
+        }
+    }
+
+    private String relativeFile(String file) {
+        if (file == null) return null;
+        Path root = session.getWorkspace();
+        Path path = root.resolve(file).normalize();
+        if (file.isBlank() || !path.startsWith(root) || path.equals(root)) {
+            throw new IllegalArgumentException("请指定工作区内的文件");
+        }
+        return root.relativize(path).toString();
+    }
+
+    @Override public void diff(Integer turn, String file) {
+        var changes = session.changes();
+        if (turn != null && turn < 1) throw new IllegalArgumentException("轮次从 1 开始");
+        var report = changes.report(turn == null ? 0 : turn, relativeFile(file));
+        display.line((turn == null ? "会话共 " + changes.turn() + " 轮" : "第 " + turn + " 轮")
+                + " · " + report.summary());
+        if (file != null && report.files().isEmpty()) display.line("未找到该文件的变更。");
+        for (var entry : report.files()) {
+            display.line(entry.path() + "  " + entry.stats());
+            display.line(entry.patch());
+        }
+        for (var check : report.checks()) display.line(check.details());
+    }
+
+    @Override public void restoreFiles(Integer turn, String file, boolean rewind) {
+        var changes = session.changes();
+        int selected = turn == null ? changes.turn() : turn;
+        if (selected < 1 || selected > changes.turn() || (rewind && selected == changes.turn())) {
+            display.line("没有可恢复的轮次。当前会话共 " + changes.turn() + " 轮。");
+            return;
+        }
+        String path = relativeFile(file);
+        var edits = changes.snapshot().stream()
+                .filter(edit -> rewind ? edit.turn() > selected : edit.turn() == selected)
+                .filter(edit -> path == null || path.equals(edit.path())).toList();
+        if (edits.isEmpty()) {
+            display.line("所选范围没有文件检查点。");
+            return;
+        }
+        Map<String, String> actions = new LinkedHashMap<>();
+        for (var edit : edits) {
+            actions.putIfAbsent(edit.path(), edit.after() == null ? "缺少快照，将跳过"
+                    : edit.before() == null ? "删除新建文件" : "恢复文件");
+        }
+        display.line((rewind ? "恢复到第 " + selected + " 轮结束时" : "撤销第 " + selected + " 轮")
+                + " · " + session.getWorkspace() + " · 保留对话和 Git 暂存区");
+        actions.forEach((name, action) -> display.line("  " + action + "  " + name));
+        try {
+            String answer = auxiliary("确认恢复？[y/N] > ").strip();
+            if (!answer.equalsIgnoreCase("y") && !answer.equalsIgnoreCase("yes")) {
+                display.line("已取消恢复。");
+                return;
+            }
+        } catch (UserInterruptException | EndOfFileException error) {
+            display.line("已取消恢复。");
+            return;
+        }
+        var paths = List.copyOf(actions.keySet());
+        var result = rewind ? changes.rewindFiles(session.getWorkspace(), selected, paths)
+                : changes.undo(session.getWorkspace(), selected, paths);
+        display.line(result.message());
     }
 
     public void cancelActive() {
@@ -121,6 +224,7 @@ public final class CliController implements CliActions {
     private ApprovalDecision approve(ApprovalRequest request) {
         display.phase("等待批准");
         display.line(request.summary());
+        if (request.preview() != null && !request.preview().isBlank()) display.line(request.preview());
         display.line("可记忆范围：" + request.scope().description());
         while (true) {
             try {

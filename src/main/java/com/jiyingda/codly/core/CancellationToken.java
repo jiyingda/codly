@@ -6,6 +6,11 @@ import java.util.Set;
 /** 每轮请求独立的取消信号，可关闭正在阻塞的 HTTP 请求和子进程。 */
 public final class CancellationToken {
     private boolean cancelled;
+    private boolean expired;
+
+    public synchronized boolean isExpired() { return expired; }
+
+    void expire() { stop(true); }
     private final Set<Runnable> actions = new HashSet<>();
 
     public synchronized boolean isCancelled() {
@@ -24,10 +29,13 @@ public final class CancellationToken {
         actions.remove(action);
     }
 
-    public void cancel() {
+    public void cancel() { stop(false); }
+
+    private void stop(boolean timeout) {
         Set<Runnable> pending;
         synchronized (this) {
             if (cancelled) return;
+            expired = timeout;
             cancelled = true;
             pending = Set.copyOf(actions);
             actions.clear();

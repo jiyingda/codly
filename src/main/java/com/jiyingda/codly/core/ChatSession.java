@@ -3,7 +3,6 @@ package com.jiyingda.codly.core;
 import com.jiyingda.codly.SessionManager;
 import com.jiyingda.codly.config.Config;
 import com.jiyingda.codly.data.Message;
-import com.jiyingda.codly.knowledge.KnowledgeRepository;
 import com.jiyingda.codly.llm.LlmClient;
 import com.jiyingda.codly.memory.MemoryManager;
 import com.jiyingda.codly.prompt.SystemPrompt;
@@ -22,6 +21,14 @@ import java.util.function.Supplier;
  * send/close 串行，cancel 可由 UI 线程调用。首版每个进程只打开一个会话。
  */
 public final class ChatSession implements AutoCloseable {
+    private static final java.util.concurrent.ScheduledThreadPoolExecutor DEADLINES =
+            new java.util.concurrent.ScheduledThreadPoolExecutor(1, job -> {
+                Thread thread = new Thread(job, "Codly-Turn-Deadline");
+                thread.setDaemon(true);
+                return thread;
+            });
+    static { DEADLINES.setRemoveOnCancelPolicy(true); }
+
     private final ConversationContext context;
     private final SessionManager lifecycle;
     private final Supplier<String> prompt;
@@ -55,13 +62,11 @@ public final class ChatSession implements AutoCloseable {
         SkillRegistry.getInstance().load();
         applySkills(context);
         context.configureRuntime(Path.of(System.getProperty("user.home"),".codly"),Config.getContextOptions(),Config.getExecutionOptions());
-        KnowledgeRepository.getInstance().load();
         MemoryManager memory = MemoryManager.getInstance();
         return new ChatSession(context, memory, () -> SystemPrompt.SOUL_PROMPT
                 + SkillRegistry.getInstance().toCatalogSection()
                 + context.activeSkillsPromptSection()
-                + memory.toLongTermPromptSection()
-                + KnowledgeRepository.getInstance().toCatalogSection()
+                + memory.toLongTermPromptSection(context.progress().snapshot().goal())
                 + "\n\n## Workspace\n" + context.getStartupPath()
                 + "\n\n" + context.getSystemInfo().currentTime(), onTitle);
     }
@@ -85,13 +90,16 @@ public final class ChatSession implements AutoCloseable {
         if (closed) throw new IllegalStateException("会话已关闭");
         if (input == null || input.isBlank()) throw new IllegalArgumentException("消息不能为空");
         context.changes().begin();
+        context.progress().begin(input);
         context.beginTurn(cancellation);
-        if (cancellation.isCancelled()) { context.endTurn(cancellation); return ""; }
+        if (cancellation.isCancelled()) { context.progress().finish("已暂停"); context.endTurn(cancellation); return ""; }
         context.setToolEvents(tools);
         context.setTraceEvents(trace);
         String turnId = TraceEvent.newId();
         context.emitTrace(TraceEvent.of(TraceEvent.newId(), TraceEvent.Kind.INPUT, TraceEvent.Phase.COMPLETE, "用户消息", input));
         context.emitTrace(TraceEvent.of(turnId, TraceEvent.Kind.LIFECYCLE, TraceEvent.Phase.START, "执行本轮对话", "工作目录：" + context.getStartupPath() + "\n模型：" + getModel() + "\n思考深度：" + getThinkingDepth() + "\n批准策略：" + context.getApprovalPolicy()));
+        int seconds = context.executionOptions().getIntValue("maxTurnSeconds");
+        var deadline = DEADLINES.schedule(cancellation::expire, seconds > 0 ? seconds : 1800, java.util.concurrent.TimeUnit.SECONDS);
         try {
             var project=context.project();
             String prepared=input;
@@ -101,21 +109,31 @@ public final class ChatSession implements AutoCloseable {
             }
             context.setSystemPrompt(Message.fromSystem(prompt.get() + context.getApprovalPolicy().promptSection()+(project==null?"":project.ruleSection())));
             fitContext(prepared);
+            if (cancellation.isExpired()) throw new TurnLimitException("本轮执行超时，已暂停");
             if(cancellation.isCancelled())return "";
             lifecycle.handleUserMessage(prepared,input);
             String reply = context.getLlmClient().chat(context, onToken);
-            lifecycle.handleAssistantResponse(reply, input);
+            deadline.cancel(false);
+            if (cancellation.isExpired()) throw new TurnLimitException("本轮执行超时，已暂停");
+            if (!cancellation.isCancelled()) lifecycle.handleAssistantResponse(reply, input);
             try{var measured=new ArrayList<Message>();measured.add(context.getSystemPrompt());measured.addAll(context.getMemory());context.budget().used(context.getLlmClient().estimateRequestTokens(context,measured));}catch(RuntimeException ignored){}
             context.emitTrace(TraceEvent.of(turnId, TraceEvent.Kind.LIFECYCLE,
                     cancellation.isCancelled() ? TraceEvent.Phase.CANCELLED : TraceEvent.Phase.COMPLETE,
                     cancellation.isCancelled() ? "本轮已停止" : "本轮已完成", ""));
             return reply;
         } catch (java.io.IOException e) {
+            context.progress().finish("读取失败");
             throw new IllegalArgumentException("读取文件或项目规则失败："+e.getMessage(),e);
         } catch (RuntimeException e) {
+            context.progress().finish(e instanceof TurnLimitException ? e.getMessage() : "请求失败");
             context.emitTrace(TraceEvent.of(turnId, TraceEvent.Kind.LIFECYCLE, TraceEvent.Phase.FAILED, "本轮请求失败", e.getMessage()));
             throw e;
         } finally {
+            deadline.cancel(false);
+            if (cancellation.isExpired()) context.progress().finish("本轮执行超时，已暂停");
+            else if (cancellation.isCancelled()) context.progress().finish("已暂停");
+            else context.progress().finishActive();
+            if (context.changes().hasCurrent()) context.progress().remember(context.changes().currentSummary());
             context.setToolEvents(null);
             context.setTraceEvents(null);
             context.endTurn(cancellation);
@@ -138,6 +156,7 @@ public final class ChatSession implements AutoCloseable {
         var activeSkills = context.getActiveSkills();
         lifecycle.newConversation();
         context.changes().reset(0);
+        context.progress().restore(null);
         context.switchWorkspace(target);
         context.replaceActiveSkills(activeSkills);
     }
@@ -172,6 +191,12 @@ public final class ChatSession implements AutoCloseable {
         }
     }
 
+    public java.util.List<String> configuredChecks() {
+        var commands = context.executionOptions().get("checkCommands");
+        return commands instanceof java.util.List<?> list ? list.stream().map(Object::toString).toList() : java.util.List.of();
+    }
+
+    public TaskProgress progress() { return context.progress(); }
     public ChangeJournal changes() { return context.changes(); }
 
     public synchronized Path getWorkspace() { return context.getStartupPath(); }
@@ -266,7 +291,10 @@ public final class ChatSession implements AutoCloseable {
                     : new ChangeJournal.Edit(edit.turn(), edit.toolId(), edit.path(), edit.before(), edit.after(),
                     record.updatedAt().toEpochMilli())).toList();
             context.changes().restore(record.turns().size(), checkpoints);
+            if (!record.checks().isEmpty()) context.changes().restoreChecks(record.checks(), context.tasks(), target);
         } else context.changes().reset(record.turns().size());
+        context.progress().restore(target.toString().equals(record.workspace()) ? record.progress() : null);
+        if (!record.checks().isEmpty()) context.progress().remember("历史验证结果均已过期，需在当前工作区重新验证");
         context.switchWorkspace(target);
         context.replaceActiveSkills(skills);
         if (Objects.equals(record.provider(), getProviderId()) && record.model() != null && !record.model().isBlank()

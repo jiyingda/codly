@@ -17,6 +17,9 @@ import java.util.*;
 
 /** 原子保存独立会话文件；兼容旧版 JSON Lines 消息，不覆盖旧日志。 */
 public final class ConversationStore {
+    // 不同进程通过同一锁文件串行提交。同一 JVM 内避免 OverlappingFileLockException。
+    private static final Object COMMIT = new Object();
+    private final Map<String, String> revisions = new HashMap<>();
     private final Path directory;
     private final Path legacyDirectory;
 
@@ -32,16 +35,33 @@ public final class ConversationStore {
 
     public synchronized void save(ConversationRecord record) throws IOException {
         Path target = file(record.id());
+        Files.createDirectories(directory);
+        synchronized (COMMIT) {
+            try (var channel = java.nio.channels.FileChannel.open(directory.resolve(".archive.lock"),
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+                 var lock = channel.lock()) {
+                commit(record, target);
+            }
+        }
+    }
+
+    private void commit(ConversationRecord record, Path target) throws IOException {
         if (Files.isSymbolicLink(target)) throw new IOException("不能写入符号链接对话文件");
         var checkpoints = record.checkpoints();
         if (Files.exists(target)) {
-            ConversationRecord previous = read(target);
+            JSONObject disk = parse(target);
+            if (!revision(disk).equals(revisions.get(record.id()))) {
+                throw new IOException("其他窗口已更新该会话，未覆盖新记录。请重新打开历史会话。");
+            }
+            ConversationRecord previous = decode(target, disk);
             if (checkpoints == null && Objects.equals(previous.workspace(), record.workspace())) {
                 checkpoints = previous.checkpoints();
             }
             if (previous.updatedAt().isAfter(record.updatedAt())) return;
         }
+        String next = UUID.randomUUID().toString();
         JSONObject value = new JSONObject(true);
+        value.put("revision", next);
         value.put("version", 1);
         value.put("id", record.id()); value.put("title", record.title());
         value.put("workspace", record.workspace()); value.put("provider", record.provider()); value.put("model", record.model());
@@ -50,30 +70,39 @@ public final class ConversationStore {
         value.put("createdAt", record.createdAt().toString()); value.put("updatedAt", record.updatedAt().toString());
         value.put("messages", record.messages()); value.put("turns", record.turns());
         List<JSONObject> trace = new ArrayList<>();
+        var details = new TraceDetails();
         for (TraceEvent event : record.trace()) {
             JSONObject node = new JSONObject(true);
             node.put("id", event.id()); node.put("at", event.at().toString());
             node.put("kind", event.kind().name()); node.put("phase", event.phase().name());
-            node.put("title", event.title()); node.put("detail", event.detail());
+            node.put("title", event.title()); details.write(node, event);
             trace.add(node);
         }
         value.put("trace", trace);
         if (checkpoints != null) value.put("checkpoints", checkpoints);
+        if (!record.checks().isEmpty()) value.put("checks", record.checks());
+        if (record.progress() != null) value.put("progress", record.progress());
         value.put("sessionFile", record.sessionFile());
         Files.createDirectories(directory);
         Path temporary = Files.createTempFile(directory, ".conversation-", ".tmp");
         try {
             try { Files.setPosixFilePermissions(temporary, Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)); }
             catch (UnsupportedOperationException ignored) { }
-            Files.writeString(temporary, JSON.toJSONString(value), StandardCharsets.UTF_8);
+            Files.writeString(temporary, JSON.toJSONString(value, com.alibaba.fastjson.serializer.SerializerFeature.DisableCircularReferenceDetect), StandardCharsets.UTF_8);
             try { Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING); }
+            revisions.put(record.id(), next);
         } finally { Files.deleteIfExists(temporary); }
     }
 
     public synchronized ConversationRecord load(String id) throws IOException {
         Path target = file(id);
-        if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) return read(target);
+        if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            JSONObject value = parse(target);
+            ConversationRecord record = decode(target, value);
+            revisions.put(id, revision(value));
+            return record;
+        }
         for (Path legacy : legacyFiles()) if (legacyId(legacy).equals(id)) return readLegacy(legacy);
         throw new IOException("对话文件不存在");
     }
@@ -115,20 +144,37 @@ public final class ConversationStore {
         }
     }
 
-    private ConversationRecord read(Path path) throws IOException {
+    private static String revision(JSONObject value) {
+        return Objects.toString(value.getString("revision"), "legacy:" + value.getString("updatedAt"));
+    }
+
+    private static JSONObject parse(Path path) throws IOException {
         try {
             JSONObject value = JSON.parseObject(Files.readString(path));
-            if (value == null || value.getIntValue("version") != 1) throw new IllegalArgumentException();
+            if (value != null && value.getIntValue("version") == 1) return value;
+        } catch (RuntimeException ignored) { }
+        throw new IOException("对话文件格式无效：" + path.getFileName());
+    }
+
+    private ConversationRecord read(Path path) throws IOException {
+        return decode(path, parse(path));
+    }
+
+    private ConversationRecord decode(Path path, JSONObject value) throws IOException {
+        try {
+
             String id = value.getString("id");
             if (!file(id).equals(path)) throw new IllegalArgumentException();
             if (value.getString("title") == null || value.getString("title").isBlank()) throw new IllegalArgumentException();
             if (value.getString("workspace") != null && !value.getString("workspace").isBlank()) Path.of(value.getString("workspace"));
             List<TraceEvent> trace = new ArrayList<>();
+            var details = new TraceDetails();
             for (Object item : value.getJSONArray("trace")) {
                 JSONObject node = (JSONObject) item;
                 Instant at = node.get("at") instanceof Number number ? Instant.ofEpochMilli(number.longValue()) : Instant.parse(node.getString("at"));
-                trace.add(new TraceEvent(node.getString("id"), at, TraceEvent.Kind.valueOf(node.getString("kind")),
-                        TraceEvent.Phase.valueOf(node.getString("phase")), node.getString("title"), node.getString("detail")));
+                var kind = TraceEvent.Kind.valueOf(node.getString("kind"));
+                var phase = TraceEvent.Phase.valueOf(node.getString("phase"));
+                trace.add(new TraceEvent(node.getString("id"), at, kind, phase, node.getString("title"), details.read(node, kind, phase)));
             }
             // 早期导入旧日志时会把当前目录误记为工作区；没有明确绑定标记的旧版归档需重新确认一次。
             String workspace = id.startsWith("legacy-") && !value.getBooleanValue("workspaceVerified") && trace.isEmpty()
@@ -137,7 +183,10 @@ public final class ConversationStore {
                     ThinkingDepth.valueOf(value.getString("thinkingDepth")), Instant.parse(value.getString("createdAt")), Instant.parse(value.getString("updatedAt")),
                     value.getJSONArray("messages").toJavaList(Message.class), value.getJSONArray("turns").toJavaList(ConversationRecord.Turn.class),
                     trace, value.getString("sessionFile"), value.getJSONArray("checkpoints") == null ? List.of()
-                            : value.getJSONArray("checkpoints").toJavaList(com.jiyingda.codly.core.ChangeJournal.Edit.class));
+                            : value.getJSONArray("checkpoints").toJavaList(com.jiyingda.codly.core.ChangeJournal.Edit.class),
+                    value.getObject("progress", com.jiyingda.codly.core.TaskProgress.Snapshot.class),
+                    value.getJSONArray("checks") == null ? List.of()
+                            : value.getJSONArray("checks").toJavaList(com.jiyingda.codly.core.ChangeJournal.SavedCheck.class));
         } catch (RuntimeException e) { throw new IOException("对话文件格式无效：" + path.getFileName()); }
     }
 

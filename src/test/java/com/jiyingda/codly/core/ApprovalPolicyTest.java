@@ -37,7 +37,7 @@ public class ApprovalPolicyTest {
         assertTrue(ctx.confirm("edit_file", args("nested/hello.txt"), "edit"));
         assertEquals(1, questions.get());
         assertTrue(ctx.confirm("Bash", "{\"command\":\"pwd\"}", "command"));
-        assertFalse(ctx.confirm("删除知识包"));
+        assertFalse(ctx.confirm("删除本地记录"));
         assertFalse(ctx.confirm("custom_tool", args("file"), "custom"));
         assertEquals(3, questions.get());
     }
@@ -62,7 +62,7 @@ public class ApprovalPolicyTest {
         ctx.setConfirmation(summary -> { fail("full authorization must not ask"); return false; });
         ctx.setApprovalPolicy(ApprovalPolicy.FULL);
         assertTrue(ctx.confirm("Bash", "{}", "command"));
-        assertTrue(ctx.confirm("删除知识包"));
+        assertTrue(ctx.confirm("删除本地记录"));
         new FunctionManager().execute("write_file", args(outside.toString()), ctx);
         assertFalse(Files.exists(outside));
         ctx.cancellation().cancel();

@@ -1,8 +1,10 @@
 package com.jiyingda.codly.desktop;
 
+import javax.swing.ImageIcon;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import java.awt.GraphicsEnvironment;
+import java.awt.Taskbar;
 import java.nio.file.Path;
 
 /** 可独立启动，也可通过 java -jar codly.jar --desktop [项目目录] 启动。 */
@@ -19,6 +21,11 @@ public final class DesktopMain {
         SwingUtilities.invokeLater(() -> {
             try {
                 DesktopTheme.install();
+                var icon = new ImageIcon(DesktopMain.class.getResource("Codly.png")).getImage();
+                if (!Boolean.getBoolean("codly.desktop.bundle") && Taskbar.isTaskbarSupported()
+                        && Taskbar.getTaskbar().isSupported(Taskbar.Feature.ICON_IMAGE)) {
+                    Taskbar.getTaskbar().setIconImage(icon);
+                }
                 Path workspace = resolveWorkspace(args);
                 if (args.length == 0 && (Boolean.getBoolean("codly.desktop.bundle")
                         || java.nio.file.Files.notExists(Path.of(System.getProperty("user.home"), ".codly", "settings.json")))) {
@@ -30,7 +37,9 @@ public final class DesktopMain {
                     if (chooser.showDialog(null, "打开项目") != javax.swing.JFileChooser.APPROVE_OPTION) return;
                     workspace = chooser.getSelectedFile().toPath().toRealPath();
                 }
-                new DesktopWindow(workspace).setVisible(true);
+                var window = new DesktopWindow(workspace);
+                window.setIconImage(icon);
+                window.setVisible(true);
             } catch (Exception e) {
                 JOptionPane.showMessageDialog(null, e.getMessage(), "Codly 启动失败", JOptionPane.ERROR_MESSAGE);
             }

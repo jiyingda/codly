@@ -73,7 +73,20 @@ public final class BatchRunner {
             try{if(session!=null){int running=session.runningTasks();result.put("backgroundTasksStopped",running);if(running>0)diagnostics.println("正常退出：停止 "+running+" 个后台任务，完整日志已保留。");session.close(false);}}catch(RuntimeException exception){code=FAILURE;error="关闭会话失败："+exception.getMessage();}
             try{Runtime.getRuntime().removeShutdownHook(shutdown);}catch(IllegalStateException ignored){}
         }
-        if(token.isCancelled()){code=CANCELLED;error="请求已取消";}
+        if (token.isExpired()) { code=LIMIT; error="本轮执行超时，已暂停"; }
+        else if(token.isCancelled()){code=CANCELLED;error="请求已取消";}
+        if (!options.output.equals("text") && attempted && session.changes().turn() > 0) {
+            var changes = session.changes();
+            var report = changes.report(changes.turn(), null);
+            writeDetails(result, report);
+            var missing = session.configuredChecks().stream()
+                    .filter(command -> report.checks().stream().noneMatch(c -> c.command().equals(command))).toList();
+            result.put("unrunChecks", missing);
+            if (!missing.isEmpty() && "PASSED".equals(result.get("verification"))) result.put("verification", "INCOMPLETE");
+            result.put("tools", session.progress().counts());
+            var task = session.progress().snapshot();
+            result.put("task", Map.of("phase", task.phase(), "steps", task.steps(), "completed", task.completed()));
+        }
         result.put("response",answer.toString());result.put("exitCode",code);result.put("ok",code==SUCCESS);
         Map<String,Object> usage=new LinkedHashMap<>();usage.put("available",stats.hasUsage());if(stats.hasUsage()){usage.put("promptTokens",stats.getPromptTokens());usage.put("completionTokens",stats.getCompletionTokens());usage.put("totalTokens",stats.getTotalTokens());}usage.put("durationMs",stats.getTotalTimeMs());result.put("stats",usage);
         if(error!=null){result.put("error",error);diagnostics.println("执行失败 ["+code+"]："+error);event(options,output,"error",Map.of("message",Objects.toString(error,"未知错误"),"exitCode",code));}
@@ -82,5 +95,35 @@ public final class BatchRunner {
         else event(options,output,"result",result);
         output.flush();finished.countDown();return code;
     }
+
+    // 显式选择公开字段，避免把文件快照、补丁正文或任务管理器写入结果。
+    static void writeDetails(Map<String, Object> result, ChangeJournal.Report report) {
+        Map<String, ChangeJournal.CheckResult> latest = new LinkedHashMap<>();
+        for (var check : report.checks()) latest.put(check.command(), check);
+        result.put("verification", latest.isEmpty() ? "NOT_RUN"
+                : latest.values().stream().anyMatch(ChangeJournal.CheckResult::stale) ? "STALE"
+                : latest.values().stream().anyMatch(c -> "RUNNING".equals(c.state())) ? "RUNNING"
+                : latest.values().stream().allMatch(c -> "COMPLETED".equals(c.state()) && Integer.valueOf(0).equals(c.exitCode())) ? "PASSED" : "FAILED");
+        result.put("changes", report.files().stream().map(file -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("path", file.path());
+            row.put("counted", file.added() != null);
+            row.put("added", file.added());
+            row.put("removed", file.removed());
+            return row;
+        }).toList());
+        result.put("checks", report.checks().stream().map(check -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("command", check.command());
+            row.put("state", check.state());
+            row.put("stale", check.stale());
+            row.put("revision", check.revision());
+            row.put("exitCode", check.exitCode());
+            row.put("durationMs", check.durationMillis());
+            row.put("logFile", check.logFile());
+            return row;
+        }).toList());
+    }
+
     private static synchronized void event(CliOptions options,PrintStream output,String type,Map<String,?> fields){if(!List.of("jsonl","stream-json").contains(options.output))return;Map<String,Object> event=new LinkedHashMap<>();event.put("type",type);event.putAll(fields);output.println(JSON.toJSONString(event));output.flush();}
 }

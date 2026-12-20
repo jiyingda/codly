@@ -129,6 +129,27 @@ public class ChangeJournalTest {
         assertFalse(new ToolEvent("read", "read_file", "{}", result.text(), result.state()).failed());
     }
 
+    @Test public void readsLargeUtf8FileByLineWithoutChangingWholeFileEditLimit() throws Exception {
+        Files.writeString(root.resolve("large"), "一行\n".repeat(15000));
+        assertEquals(ToolEvent.State.FAILED, call("read_file", Map.of("filePath","large")).state());
+        assertEquals("一行\n一行\n\n[下一页 startLine=5]",
+                call("read_file", Map.of("filePath","large","startLine",3,"endLine",4)).text());
+        assertEquals(ToolEvent.State.FAILED, call("read_file", Map.of("filePath","large","startLine",0)).state());
+    }
+
+    @Test public void archivedCheckNeverCountsAsFresh() throws Exception {
+        var restored = new ChangeJournal();
+        restored.restore(2, List.of());
+        var saved = new ChangeJournal.SavedCheck(1, 4, "unknown-id", "true", "COMPLETED", 0, 50L);
+        try {
+            restored.restoreChecks(List.of(saved), context.tasks(), root);
+            var check = restored.report(1, null).checks().get(0);
+            assertTrue(check.stale());
+            assertTrue(check.logTail().contains("不可用"));
+            assertEquals(List.of(saved), restored.savedChecks());
+        } finally { context.closeTasks(); }
+    }
+
     @Test public void checksRequireExactConfigurationAndBecomeStaleAfterEdits() {
         context.configureRuntime(root, JSON.parseObject("{}"), JSON.parseObject("{\"checkCommands\":[\"true\",\"false\"]}"));
         try {

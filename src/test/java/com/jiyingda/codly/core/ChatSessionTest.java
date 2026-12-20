@@ -105,6 +105,29 @@ public class ChatSessionTest {
         session.close();
     }
 
+    @Test(timeout = 5000) public void deadlineCancelsBlockingToolAndLeavesNextTurnUsable() {
+        var provider = new FakeProvider() {
+            boolean first = true;
+            @Override public String chat(ConversationContext ctx, Consumer<String> stream) {
+                if (first) {
+                    first = false;
+                    CountDownLatch stop = new CountDownLatch(1);
+                    ctx.cancellation().register(stop::countDown);
+                    try { assertTrue(stop.await(3, TimeUnit.SECONDS)); }
+                    catch (InterruptedException e) { throw new AssertionError(e); }
+                }
+                return "answer";
+            }
+        };
+        var ctx = context(provider);
+        ctx.executionOptions().put("maxTurnSeconds", 1);
+        try (var session = new ChatSession(ctx, new FakeMemory(), () -> "prompt", title -> {})) {
+            assertThrows(TurnLimitException.class, () -> session.send("first", null));
+            assertTrue(session.progress().describe().contains("超时"));
+            assertEquals("answer", session.send("next", null));
+        }
+    }
+
     @Test public void sharedSessionPersistsBodyRatherThanRenderedStreamAndRefreshesPrompt() {
         FakeProvider provider = new FakeProvider();
         FakeMemory store = new FakeMemory();

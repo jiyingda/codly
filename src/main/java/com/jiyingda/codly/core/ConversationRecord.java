@@ -9,13 +9,20 @@ import java.util.List;
 public record ConversationRecord(String id, String title, String workspace, String provider, String model,
                                  ThinkingDepth thinkingDepth, Instant createdAt, Instant updatedAt,
                                  List<Message> messages, List<Turn> turns, List<TraceEvent> trace, String sessionFile,
-                                 List<ChangeJournal.Edit> checkpoints) {
+                                 List<ChangeJournal.Edit> checkpoints, TaskProgress.Snapshot progress,
+                                 List<ChangeJournal.SavedCheck> checks) {
+    public ConversationRecord(String id, String title, String workspace, String provider, String model,
+                              ThinkingDepth thinkingDepth, Instant createdAt, Instant updatedAt, List<Message> messages,
+                              List<Turn> turns, List<TraceEvent> trace, String sessionFile, List<ChangeJournal.Edit> checkpoints) {
+        this(id, title, workspace, provider, model, thinkingDepth, createdAt, updatedAt, messages, turns, trace, sessionFile, checkpoints, null, List.of());
+    }
     public ConversationRecord(String id, String title, String workspace, String provider, String model,
                               ThinkingDepth thinkingDepth, Instant createdAt, Instant updatedAt, List<Message> messages,
                               List<Turn> turns, List<TraceEvent> trace, String sessionFile) {
         this(id, title, workspace, provider, model, thinkingDepth, createdAt, updatedAt, messages, turns, trace, sessionFile, null);
     }
     public ConversationRecord {
+        checks = checks == null ? List.of() : List.copyOf(checks);
         messages = List.copyOf(messages);
         turns = List.copyOf(turns);
         trace = List.copyOf(trace);

@@ -35,6 +35,7 @@ public class FunctionManager {
 
     public FunctionManager(com.alibaba.fastjson.JSONObject servers) {
         mcp = new com.jiyingda.codly.mcp.McpRegistry(servers);
+        registerFunction(new PlanFunction());
         registerFunction(new ReadFileFunctionCall());
         registerFunction(new WriteFileFunctionCall());
         registerFunction(new EditFileFunctionCall());
@@ -47,11 +48,6 @@ public class FunctionManager {
         registerFunction(new TaskFunction("task_stop"));
         registerFunction(new SystemInfoFunctionCall());
         registerFunction(new WebSearchFunctionCall());
-        registerFunction(new KbListFunctionCall());
-        registerFunction(new KbSearchFunctionCall());
-        registerFunction(new KbReadFunctionCall());
-        registerFunction(new KbSectionFunctionCall());
-        registerFunction(new KbSourcesFunctionCall());
     }
 
     public List<Tool> getTools() {
@@ -114,6 +110,10 @@ public class FunctionManager {
             return ToolResult.failure("未知的函数：" + functionName);
         }
 
+        if (ctx.progress().planning() && !(functionCallApi instanceof ReadFileFunctionCall
+                || functionCallApi instanceof SearchFileFunctionCall || functionCallApi instanceof PlanFunction)) {
+            return new ToolResult(ToolEvent.State.DENIED, "仅规划阶段不能调用此工具，请等待用户确认计划");
+        }
         if (ctx.changes().enabled() && (functionCallApi instanceof EditFileFunctionCall
                 || functionCallApi instanceof WriteFileFunctionCall)) {
             return WorkspaceFile.approveAndExecute(ctx, functionCallApi, argsJson);
@@ -126,6 +126,7 @@ public class FunctionManager {
             }
         }
 
+        if (!ctx.canStartTool()) return new ToolResult(ToolEvent.State.CANCELLED, "操作已取消或有新的用户要求");
         return functionCallApi.executeResult(argsJson, ctx);
     }
 

@@ -54,7 +54,7 @@ public class AbstractLlmClientTest {
         server.createContext("/chat", exchange -> {
             requests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             String response = calls.getAndIncrement() == 0
-                    ? "data: {\"choices\":[{\"delta\":{\"content\":\"before\",\"tool_calls\":[{\"index\":0,\"id\":\"t1\",\"type\":\"function\",\"function\":{\"name\":\"kb_list\",\"arguments\":\"{}\"}}]}}]}\n\ndata: [DONE]\n\n"
+                    ? "data: {\"choices\":[{\"delta\":{\"content\":\"before\",\"tool_calls\":[{\"index\":0,\"id\":\"t1\",\"type\":\"function\",\"function\":{\"name\":\"task_status\",\"arguments\":\"{}\"}}]}}]}\n\ndata: [DONE]\n\n"
                     : "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"after\"}}]}\n\ndata: [DONE]\n\n";
             response = response.replace("data: [DONE]", "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":14}}\n\ndata: [DONE]");
             byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
@@ -70,12 +70,13 @@ public class AbstractLlmClientTest {
             List<TraceEvent> trace = new CopyOnWriteArrayList<>();
             ctx.setTraceEvents(trace::add);
             List<String> stream = new ArrayList<>();
-            assertEquals("beforeafter", client.chat(ctx, stream::add));
+            assertEquals("after", client.chat(ctx, stream::add));
+            ctx.closeTasks();
             assertEquals(2, calls.get());
             assertTrue(stream.contains(AbstractLlmClient.USAGE_PREFIX + "10:4:14"));
             assertTrue(stream.contains(AbstractLlmClient.USAGE_PREFIX + "20:8:28"));
             assertTrue(stream.contains(AbstractLlmClient.REASONING_START));
-            assertTrue(stream.stream().anyMatch(token -> token.contains("kb_list")));
+            assertTrue(stream.stream().anyMatch(token -> token.contains("task_status")));
             var messages = JSON.parseObject(requests.get(1)).getJSONArray("messages");
             assertEquals("before", messages.getJSONObject(2).getString("content"));
             assertEquals("t1", messages.getJSONObject(3).getString("tool_call_id"));
@@ -94,11 +95,12 @@ public class AbstractLlmClientTest {
             List<ToolEvent> events = new ArrayList<>();
             List<String> desktopStream = new ArrayList<>();
             desktop.setToolEvents(events::add);
-            assertEquals("beforeafter", client.chat(desktop, desktopStream::add));
+            assertEquals("after", client.chat(desktop, desktopStream::add));
+            desktop.closeTasks();
             assertEquals(2, events.size());
             assertEquals(ToolEvent.State.REQUESTED, events.get(0).state());
             assertEquals(ToolEvent.State.RETURNED, events.get(1).state());
-            assertFalse(desktopStream.stream().anyMatch(token -> token.contains("kb_list")));
+            assertFalse(desktopStream.stream().anyMatch(token -> token.contains("task_status")));
 
         } finally { server.stop(0); }
     }
@@ -161,12 +163,16 @@ public class AbstractLlmClientTest {
         AtomicInteger calls=new AtomicInteger();
         server.createContext("/chat",exchange->{
             exchange.getRequestBody().readAllBytes();int i=calls.incrementAndGet();
-            String body="data: "+JSON.toJSONString(java.util.Map.of("choices",List.of(java.util.Map.of("delta",java.util.Map.of("tool_calls",List.of(java.util.Map.of("index",0,"id","t"+i,"type","function","function",java.util.Map.of("name","kb_list","arguments","{}"))))))))+"\n\ndata: [DONE]\n\n";
+            String body="data: "+JSON.toJSONString(java.util.Map.of("choices",List.of(java.util.Map.of("delta",java.util.Map.of("tool_calls",List.of(java.util.Map.of("index",0,"id","t"+i,"type","function","function",java.util.Map.of("name","task_status","arguments","{}"))))))))+"\n\ndata: [DONE]\n\n";
             byte[] bytes=body.getBytes(StandardCharsets.UTF_8);exchange.sendResponseHeaders(200,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();
         });server.start();
         TestClient client=new TestClient("http://127.0.0.1:"+server.getAddress().getPort()+"/chat");
         try {
-            assertThrows(com.jiyingda.codly.core.TurnLimitException.class,()->client.chat(context(client),token->{}));assertEquals(10,calls.get());
+            var ctx = context(client);
+            ctx.executionOptions().put("maxRequests", 3);
+            assertThrows(com.jiyingda.codly.core.TurnLimitException.class, () -> client.chat(ctx, token -> {}));
+            ctx.closeTasks();
+            assertEquals(3, calls.get());
         }finally{client.close();server.stop(0);}
     }
 

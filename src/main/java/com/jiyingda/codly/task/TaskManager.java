@@ -96,8 +96,12 @@ public final class TaskManager implements AutoCloseable {
                 try{Thread.sleep(80);}catch(InterruptedException error){Thread.currentThread().interrupt();cancel.run();break;}
             }
             if(output!=null&&streamed<30000){var part=output(id,offset,Math.max(4,Math.min(8192,30000-streamed)));String text=(String)part.get("output");if(!text.isEmpty())output.accept(text);}
-            return job.info(directory);
-        }finally{cancellation.unregister(cancel);}
+            // 取消标记先于回调可见。在同一作业锁下等停止操作完成，再读取最终状态。
+            synchronized (job) {
+                if (cancellation.isCancelled()) cancel.run();
+                return job.info(directory);
+            }
+        } finally { cancellation.unregister(cancel); }
     }
     public Map<String,Object> stop(String id){Job job=job(id);stopJob(job,"STOPPED");return job.info(directory);}
     private void stopJob(Job job,String state) {

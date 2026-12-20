@@ -53,11 +53,11 @@ public class HttpClientUtil {
             try {
                 Response response = chain.proceed(request);
                 long duration = System.currentTimeMillis() - startTime;
-                logger.info("[LLM] {} {} - 状态码: {} (耗时: {}ms)", request.method(), request.url(), response.code(), duration);
+                logger.info("[LLM] {} {} - 状态码: {} (耗时: {}ms)", request.method(), request.url().host(), response.code(), duration);
                 return response;
             } catch (IOException e) {
                 long duration = System.currentTimeMillis() - startTime;
-                logger.error("[LLM] {} {} - 失败 (耗时: {}ms): {}", request.method(), request.url(), duration, e.getMessage());
+                logger.error("[LLM] {} {} - 失败 (耗时: {}ms): {}", request.method(), request.url().host(), duration, e.getClass().getSimpleName());
                 throw e;
             }
         }
@@ -85,7 +85,7 @@ public class HttpClientUtil {
                     if (chain.call().isCanceled()) throw e;
                     lastException = e;
                     if (i < maxRetry) {
-                        logger.info("[重试] 第 {} 次重试 - {}", i + 1, e.getMessage());
+                        logger.info("[重试] 第 {} 次重试 - {}", i + 1, e.getClass().getSimpleName());
                         try {
                             // 指数退避：1秒、2秒、4秒...
                             long delayMs = 1000L * (long) Math.pow(2, i);

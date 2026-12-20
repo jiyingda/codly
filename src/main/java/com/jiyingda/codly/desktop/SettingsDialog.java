@@ -23,6 +23,7 @@ final class SettingsDialog extends JDialog {
     private final JComboBox<String> provider = new JComboBox<>(new String[]{"qwen", "deepseek"});
     private final JCheckBox thinking = new JCheckBox("启用思考");
     private final Map<String, JTextField> fields = new LinkedHashMap<>();
+    private final Map<String, JSpinner> limits = new LinkedHashMap<>();
     private final JSpinner checkpointDays = new JSpinner(new SpinnerNumberModel(0, 0, 3650, 1));
     private final JTextArea checks = new JTextArea(10, 45);
     private final JTextArea directories = new JTextArea(3, 45);
@@ -75,6 +76,15 @@ final class SettingsDialog extends JDialog {
         checkpoints.add(section("检查点", "打开和保存会话时清理过期快照。清理后无法撤销对应修改，文件和对话不受影响。", retention),
                 BorderLayout.NORTH);
         tabs.addTab("检查点", checkpoints);
+        JPanel budget = new JPanel(new GridLayout(0, 2, 14, 12));
+        addLimit(budget, execution, "maxRequests", "模型请求次数", 50, 1, 500);
+        addLimit(budget, execution, "maxToolCalls", "工具调用次数", 150, 1, 2000);
+        addLimit(budget, execution, "maxTurnSeconds", "执行秒数", 1800, 1, 86400);
+        addLimit(budget, execution, "maxTokens", "累计 Token（0 不限制）", 0, 0, 100000000);
+        addLimit(budget, execution, "maxRepeatedBatches", "连续相同工具请求", 5, 1, 500);
+        JPanel budgetPage = new JPanel(new BorderLayout());
+        budgetPage.add(section("单轮执行预算", "每条用户消息重新计数。Token 按主请求实际返回的用量统计。", budget), BorderLayout.NORTH);
+        tabs.addTab("执行预算", budgetPage);
         DesktopTheme.button(save, true);
         DesktopTheme.button(cancel, false);
         DesktopTheme.button(refresh, false);
@@ -430,8 +440,24 @@ final class SettingsDialog extends JDialog {
             execution.put("checkpointDays", days);
             values.put("execution", execution);
         }
+        if (execution == null) execution = new JSONObject(true);
+        for (var limit : limits.entrySet()) {
+            try { limit.getValue().commitEdit(); }
+            catch (java.text.ParseException error) { throw new IllegalArgumentException("执行预算必须是范围内的整数"); }
+            execution.put(limit.getKey(), limit.getValue().getValue());
+        }
+        values.put("execution", execution);
         SettingsStore.validate(values);
         return values;
+    }
+
+    private void addLimit(JPanel panel, JSONObject settings, String key, String title, int initial, int min, int max) {
+        int value = settings != null && settings.get(key) != null ? settings.getIntValue(key) : initial;
+        var spinner = new JSpinner(new SpinnerNumberModel(Math.max(min, Math.min(max, value)), min, max, 1));
+        spinner.setName("execution." + key);
+        limits.put(key, spinner);
+        panel.add(new JLabel(title));
+        panel.add(spinner);
     }
 
     private void put(JSONObject values, String key, String field) { values.put(key, text(field)); }

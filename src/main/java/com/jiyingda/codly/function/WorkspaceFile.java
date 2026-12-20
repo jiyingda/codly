@@ -58,6 +58,7 @@ final class WorkspaceFile {
                 }
                 if (plan.before() != null && (Files.size(current.target) > WRITE_LIMIT
                         || !plan.before().equals(Files.readString(current.target)))) continue;
+                if (!ctx.canStartTool()) return new ToolResult(ToolEvent.State.CANCELLED, "有新的用户要求，取消原写入");
                 return current.commit(plan.before(), plan.content(), plan.append(), plan.existing(), plan.action());
             }
             return ToolResult.failure("文件反复变化，已停止写入，请重新读取");
@@ -89,10 +90,31 @@ final class WorkspaceFile {
 
     ToolResult read() throws IOException {
         if (!exists()) return ToolResult.failure("文件不存在：" + target);
-        if (Files.size(target) > READ_LIMIT) return ToolResult.failure("文件过大，拒绝读取：" + target);
+        if (Files.size(target) > READ_LIMIT) return ToolResult.failure("文件超过 64KB，请指定 startLine 和 endLine 分段读取：" + target);
         String text = Files.readString(target);
         if (text.indexOf(0) >= 0) return ToolResult.failure("疑似二进制文件，拒绝读取：" + target);
         return ToolResult.success(text);
+    }
+
+    ToolResult readLines(int start, int end) throws IOException {
+        if (start < 1 || end < start || end - start >= 1000) return ToolResult.failure("行范围无效，每次最多读取 1000 行");
+        if (!exists()) return ToolResult.failure("文件不存在：" + target);
+        if (Files.size(target) > 16L * 1024 * 1024) return ToolResult.failure("分段读取仅支持 16MB 以内的文件");
+        StringBuilder body = new StringBuilder();
+        int line = 1;
+        try (var reader = Files.newBufferedReader(target)) {
+            for (int ch; line <= end && (ch = reader.read()) != -1;) {
+                if (ch == 0) return ToolResult.failure("疑似二进制文件，拒绝读取：" + target);
+                if (line >= start) body.append((char) ch);
+                if (body.length() > READ_LIMIT) return ToolResult.failure("所选内容过大，请缩小行范围");
+                if (ch == '\n') line++;
+                if (context.cancellation().isCancelled()) return new ToolResult(ToolEvent.State.CANCELLED, "已取消读取");
+            }
+            if (body.isEmpty()) return ToolResult.failure("起始行超出文件范围");
+            if (body.toString().getBytes(StandardCharsets.UTF_8).length > READ_LIMIT)
+                return ToolResult.failure("所选内容超过 64KB，请缩小行范围");
+            return ToolResult.success(body + (reader.read() == -1 ? "" : "\n[下一页 startLine=" + line + "]"));
+        }
     }
 
     ToolResult edit(String oldText, String newText) throws IOException {

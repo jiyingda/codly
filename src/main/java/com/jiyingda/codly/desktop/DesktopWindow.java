@@ -39,6 +39,12 @@ final class DesktopWindow extends JFrame {
     private final JTabbedPane conversationTabs = new JTabbedPane(JTabbedPane.TOP);
     private long traceGeneration;
     private final JButton attach = DesktopTheme.button("添加文件", false);
+    private final ProgressView progressView = new ProgressView();
+    private final JButton plan = DesktopTheme.button("生成计划", false);
+    private final JButton proceed = DesktopTheme.button("确认执行 / 继续", true);
+    private final JButton retryStep = DesktopTheme.button("重试步骤", false);
+    private final JButton endPlan = DesktopTheme.button("结束计划", false);
+    private final JButton steer = DesktopTheme.button("追加要求", false);
     private final JButton send = new JButton("发送");
     private final JButton settings = new JButton("设置");
     private final JButton stop = new JButton("停止");
@@ -218,7 +224,7 @@ final class DesktopWindow extends JFrame {
         JPanel header = new JPanel(new BorderLayout(14, 0));
         header.setBackground(DesktopTheme.BACKGROUND);
         header.setBorder(DesktopTheme.padding(10, 24));
-        header.setPreferredSize(new Dimension(340, 56));
+        header.setPreferredSize(new Dimension(284, 56));
         JButton toggle = DesktopTheme.button("☰", false);
         toggle.setToolTipText("展开或收起侧栏");
         toggle.addActionListener(event -> { sidebar.setVisible(!sidebar.isVisible()); root.revalidate(); });
@@ -241,6 +247,65 @@ final class DesktopWindow extends JFrame {
         changes.onUndo(this::undoChanges);
         conversationTabs.addTab("变更", changes);
         conversationTabs.addTab("轨迹", trace);
+        JPanel task = new JPanel(new BorderLayout(8, 8));
+        task.setBorder(BorderFactory.createEmptyBorder(16, 20, 16, 20));
+        task.setBackground(DesktopTheme.BACKGROUND);
+        task.add(progressView, BorderLayout.CENTER);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        actions.setOpaque(false);
+        actions.add(plan);
+        actions.add(proceed);
+        actions.add(steer);
+        actions.add(retryStep);
+        actions.add(endPlan);
+        retryStep.addActionListener(event -> {
+            if (!input.getText().isBlank()) {
+                status.setText("请先发送或清空输入框中的草稿");
+                return;
+            }
+            var steps = session.progress().snapshot().steps();
+            String[] choices = new String[steps.size()];
+            for (int i = 0; i < steps.size(); i++) choices[i] = (i + 1) + ". " + shorten(steps.get(i), 34);
+            Object selected = JOptionPane.showInputDialog(this, "从所选步骤继续执行，不回滚已有变更。",
+                    "重试步骤", JOptionPane.QUESTION_MESSAGE, null, choices, choices[0]);
+            if (selected == null) return;
+            session.progress().retry(List.of(choices).indexOf(selected) + 1);
+            proceed.doClick();
+        });
+        endPlan.addActionListener(event -> {
+            if (JOptionPane.showConfirmDialog(this, "结束计划并清除排队要求？保留文件和对话，不停止后台任务。",
+                    "结束计划", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+            session.progress().endPlan();
+            setBusy(false);
+            saveCurrentAsync();
+        });
+        task.add(actions, BorderLayout.SOUTH);
+        conversationTabs.addTab("任务", task);
+        conversationTabs.addChangeListener(event -> refreshProgress());
+        plan.addActionListener(event -> {
+            if (input.getText().isBlank()) {
+                status.setText("请先在输入框填写目标，再点击生成计划");
+                input.requestFocusInWindow();
+                return;
+            }
+            input.insert("/plan ", 0);
+            sendMessage();
+        });
+        proceed.addActionListener(event -> {
+            if (!input.getText().isBlank()) {
+                status.setText("请先发送或清空输入框中的草稿");
+                return;
+            }
+            input.setText("/continue");
+            sendMessage();
+        });
+        steer.addActionListener(event -> {
+            if (session != null && session.progress().queue(input.getText().strip())) {
+                input.setText("");
+                status.setText("要求已排队，下一次模型请求时生效");
+                refreshProgress();
+            } else status.setText("请填写要求，或等待本轮结束后发送");
+        });
         main.add(conversationTabs, BorderLayout.CENTER);
 
         JPanel bottom = new JPanel(new BorderLayout(0, 6)) {
@@ -374,7 +439,9 @@ final class DesktopWindow extends JFrame {
                 session != null ? session.getThinkingDepth() : loadedRecord.thinkingDepth(), conversationCreated, java.time.Instant.now(),
                 session != null ? session.snapshotMessages() : loadedRecord.messages(), turns, trace.snapshot(),
                 session != null ? session.getSessionReference() : loadedRecord.sessionFile(),
-                session != null ? session.changes().snapshot() : loadedRecord.checkpoints());
+                session != null ? session.changes().snapshot() : loadedRecord.checkpoints(),
+                session != null ? session.progress().snapshot() : loadedRecord.progress(),
+                session != null ? session.changes().savedChecks() : loadedRecord.checks());
     }
 
     private java.util.concurrent.Future<?> queueHistorySave(ConversationRecord record) {
@@ -703,7 +770,7 @@ final class DesktopWindow extends JFrame {
         String message = input.getText().trim();
         if (busy || closing || session == null || message.isBlank()) return;
         session.setApprovalPolicy((ApprovalPolicy) approvalPolicies.getSelectedItem());
-        if (message.matches("^/(help|clear|compact|model|memory|skill|kb|quit|exit|sysinfo|gen-skill)(?:\\s.*)?$")
+        if (message.matches("^/(help|clear|compact|model|memory|skill|quit|exit|sysinfo|gen-skill)(?:\\s.*)?$")
                 || message.startsWith("/skill-")) {
             status.setText("桌面版请使用界面控件；斜杠命令请在 CLI 中执行。");
             return;
@@ -717,6 +784,9 @@ final class DesktopWindow extends JFrame {
         confirmation.beginTurn();
         CancellationToken turn = new CancellationToken();
         currentTurn = turn;
+        turn.register(() -> SwingUtilities.invokeLater(() -> {
+            if (turn == currentTurn) confirmation.cancel();
+        }));
         long generation = traceGeneration;
         boolean firstTurn = turnCount == 1;
         setBusy(true);
@@ -734,6 +804,9 @@ final class DesktopWindow extends JFrame {
                     if (update.trace() != null) {
                         TraceEvent event = update.trace();
                         trace.accept(event);
+                        if (event.kind() == TraceEvent.Kind.TOOL || event.kind() == TraceEvent.Kind.MODEL_REQUEST
+                                || event.kind() == TraceEvent.Kind.INPUT) refreshProgress();
+                        if ("追加要求已生效".equals(event.title())) status.setText(event.title());
                         historySaveTimer.restart();
                         if (currentTurn == turn && event.kind() == TraceEvent.Kind.APPROVAL && event.phase() == TraceEvent.Phase.START) {
                             transcript.activity("正在等待操作批准…");
@@ -778,6 +851,9 @@ final class DesktopWindow extends JFrame {
                     status.setText("请求失败，可重新发送");
                 }
                 flushText();
+                if (session.progress().planning() && !failed && !turn.isCancelled())
+                    status.setText("仅规划，前往「任务」确认执行，或发送调整要求");
+                if (session.progress().pending()) status.setText("追加要求尚未执行，点击「任务 → 继续」处理");
                 transcript.finish(failed ? "请求失败" : turn.isCancelled() ? "已停止" : "已完成");
                 var journal = session.changes();
                 int number = journal.turn();
@@ -885,12 +961,22 @@ final class DesktopWindow extends JFrame {
         }.execute();
     }
 
+    private void refreshProgress() {
+        progressView.showProgress(session == null ? null : session.progress());
+    }
+
     private void setBusy(boolean value) {
         changes.setBusy(value || closing);
         transcript.enableRewind(!value && !closing && session != null);
         busy = value;
         send.setEnabled(!value && session != null && !closing);
         attach.setEnabled(send.isEnabled());
+        plan.setEnabled(send.isEnabled());
+        proceed.setEnabled(send.isEnabled() && turnCount > 0);
+        retryStep.setEnabled(send.isEnabled() && !session.progress().snapshot().steps().isEmpty());
+        endPlan.setEnabled(send.isEnabled() && (session.progress().planning() || session.progress().pending() || retryStep.isEnabled()));
+        steer.setEnabled(value && currentTurn != null && !closing);
+        refreshProgress();
         models.setEnabled(!value && session != null && !closing);
         thinkingDepth.setEnabled(!value && session != null && session.supportsThinkingDepth() && !closing);
         approvalPolicies.setEnabled(!value && session != null && !closing);

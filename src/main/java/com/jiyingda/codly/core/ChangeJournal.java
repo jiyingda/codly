@@ -23,8 +23,22 @@ public final class ChangeJournal {
 
         Edit withoutContent() { return new Edit(turn, toolId, path, null, null, createdAt); }
     }
-    private record Check(int turn, int revision, String id, TaskManager tasks) {
+    public record SavedCheck(int turn, int revision, String id, String command, String state,
+                             Integer exitCode, Long durationMillis) {}
+
+    private record Check(int turn, int revision, String id, TaskManager tasks, SavedCheck saved) {
         CheckResult snapshot(int currentRevision) {
+            if (saved != null) {
+                String log = "历史日志不可用";
+                String state = "RUNNING".equals(saved.state()) ? "INTERRUPTED" : saved.state();
+                if (tasks != null) {
+                    var job = tasks.status(id);
+                    log = (String) job.get("logFile");
+                    if ("RUNNING".equals(saved.state())) state = (String) job.get("state");
+                }
+                return new CheckResult(turn, revision, saved.command(), state, true, saved.exitCode(), log,
+                        id, tasks, saved.durationMillis());
+            }
             var status = tasks.status(id);
             return new CheckResult(turn, revision, (String) status.get("command"), (String) status.get("state"),
                     revision != currentRevision, (Integer) status.get("exitCode"), (String) status.get("logFile"),
@@ -39,7 +53,7 @@ public final class ChangeJournal {
                 case "COMPLETED" -> "通过";
                 case "RUNNING" -> "运行中";
                 case "TIMED_OUT" -> "超时";
-                case "CANCELLED", "STOPPED" -> "已停止";
+                case "CANCELLED", "STOPPED", "INTERRUPTED" -> "已停止";
                 default -> "失败";
             };
             return stale ? "已过期（" + result + "）" : result;
@@ -54,6 +68,7 @@ public final class ChangeJournal {
         }
 
         public String logTail() throws java.io.IOException {
+            if (tasks == null) return "历史任务日志不可用";
             return tasks.tail(id, 16000);
         }
     }
@@ -270,7 +285,28 @@ public final class ChangeJournal {
     }
 
     public synchronized void check(String id, TaskManager tasks) {
-        checks.add(new Check(turn, revision, id, tasks));
+        checks.add(new Check(turn, revision, id, tasks, null));
+    }
+
+    public synchronized List<SavedCheck> savedChecks() {
+        return checks.stream().map(check -> check.snapshot(revision))
+                .map(c -> new SavedCheck(c.turn(), c.revision(), c.id(), c.command(), c.state(), c.exitCode(), c.durationMillis()))
+                .toList();
+    }
+
+    /** 恢复时只信任本地任务目录中的匹配记录。旧报告不能证明当前工作区仍通过。 */
+    synchronized void restoreChecks(List<SavedCheck> history, TaskManager tasks, Path workspace) {
+        for (var c : history) {
+            if (c.turn() < 1 || c.turn() > turn || c.id() == null || c.command() == null || c.state() == null) continue;
+            TaskManager source = null;
+            try {
+                var job = tasks.status(c.id());
+                if (workspace.toString().equals(job.get("workspace")) && c.command().equals(job.get("command"))) source = tasks;
+            } catch (IllegalArgumentException ignored) { }
+            checks.add(new Check(c.turn(), c.revision(), c.id(), source, c));
+            previousTurns = Math.min(previousTurns, c.turn() - 1);
+            revision = Math.max(revision, c.revision());
+        }
     }
 
     /** 0 表示当前活动会话，正数表示指定轮次。遇到外部编辑时分段展示。 */

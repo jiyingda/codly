@@ -39,7 +39,7 @@ public class CliControllerTest {
             this.provider=provider;
             terminal=TerminalBuilder.builder().system(false).dumb(false).type("xterm").encoding(StandardCharsets.UTF_8).size(new Size(100,30))
                     .streams(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),output).build();
-            context=new CommandContext(new ArrayList<>(),provider,temp.getRoot().toPath());
+            context=new CommandContext(new ArrayList<>(),provider,temp.getRoot().toPath().toRealPath());
             session=new ChatSession(context,new Memory(),()->"test prompt",title->{});
             history=new CliHistory(store(),session);display=new CliDisplay(terminal);
             reader=LineReaderBuilder.builder().terminal(terminal).build();
@@ -47,6 +47,102 @@ public class CliControllerTest {
         }
         String text(){return output.toString(StandardCharsets.UTF_8);}
         public void close()throws Exception {session.close();display.close();terminal.close();}
+    }
+
+    @Test public void retryAndEndPlanKeepExistingHistory() throws Exception {
+        try (var f = new Fixture("", new Provider())) {
+            var dispatcher = new CommandDispatcher();
+            dispatcher.dispatch("/plan test", f.context);
+            var progress = f.session.progress();
+            assertTrue(progress.planning());
+            progress.update("one\ntwo", 0);
+            dispatcher.dispatch("/continue 2", f.context);
+            assertFalse(progress.planning());
+            assertEquals(1, progress.snapshot().completed());
+            dispatcher.dispatch("/plan --end", f.context);
+            assertTrue(progress.snapshot().steps().isEmpty());
+            assertEquals(2, f.session.changes().turn());
+        }
+    }
+
+    @Test public void diffAndUndoSurviveResumeAndRequireConfirmationEvenWithFullAccess() throws Exception {
+        var commands = new CommandDispatcher();
+        Path file = temp.getRoot().toPath().resolve("a b.txt");
+        Files.writeString(file, "old");
+        String id;
+        try (var f = new Fixture("y\r", new Provider())) {
+            f.controller.turn("修改文件");
+            new com.jiyingda.codly.function.FunctionManager(null).executeResult("edit_file",
+                    com.alibaba.fastjson.JSON.toJSONString(Map.of("filePath", "a b.txt", "oldText", "old", "newText", "new")), f.context);
+            assertTrue(f.text(), f.text().contains("-old") && f.text().contains("+new"));
+            assertEquals("new", Files.readString(file));
+            f.history.save();
+            id = f.history.id();
+            assertEquals(1, store().load(id).checkpoints().size());
+        }
+        try (var f = new Fixture("\ry\r", new Provider())) {
+            f.controller.resume(id);
+            assertEquals(f.text(), id, f.history.id());
+            f.context.setApprovalPolicy(ApprovalPolicy.FULL);
+            commands.dispatch("/diff --turn 1 \"./a b.txt\"", f.context);
+            assertTrue(f.text(), f.text().contains("+new"));
+            assertTrue(f.text().contains("+1 -1"));
+            commands.dispatch("/undo", f.context);
+            assertEquals("new", Files.readString(file));
+            commands.dispatch("/undo --turn 1 \"a b.txt\"", f.context);
+            assertEquals("old", Files.readString(file));
+            f.history.save();
+            assertTrue(store().load(id).checkpoints().isEmpty());
+        }
+    }
+
+    @Test public void rewindPreservesExternalEditsAndAllMessages() throws Exception {
+        try (var f = new Fixture("y\r", new Provider())) {
+            var changes = f.session.changes();
+            var root = f.session.getWorkspace();
+            f.controller.turn("第一轮");
+            f.controller.turn("第二轮");
+            changes.record("1", "a", "old", "middle");
+            changes.record("2", "b", null, "created");
+            f.controller.turn("第三轮");
+            changes.record("3", "a", "middle", "new");
+            Files.writeString(root.resolve("a"), "new");
+            Files.writeString(root.resolve("b"), "external");
+            new CommandDispatcher().dispatch("/rewind 1", f.context);
+            assertEquals("old", Files.readString(root.resolve("a")));
+            assertEquals("external", Files.readString(root.resolve("b")));
+            assertTrue(f.text(), f.text().contains("已保留"));
+            f.history.save();
+            assertEquals(3, store().load(f.history.id()).turns().size());
+        }
+    }
+
+    @Test public void batchDetailsExcludeSnapshotsAndKeepFailureSeparateFromOk() throws Exception {
+        var journal = new ChangeJournal();
+        journal.enable();
+        journal.begin();
+        journal.record("1", "file", null, "private contents");
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ok", true);
+        BatchRunner.writeDetails(result, journal.report(1, null));
+        assertEquals(List.of(), result.get("checks"));
+        var root = temp.getRoot().toPath();
+        try (var tasks = new com.jiyingda.codly.task.TaskManager(root.resolve("tasks"), false)) {
+            String id = tasks.start("exit 7", root, 10);
+            tasks.await(id, 5, new CancellationToken(), ignored -> {});
+            journal.check(id, tasks);
+            journal.record("2", "other", null, "more");
+            BatchRunner.writeDetails(result, journal.report(1, null));
+            String json = com.alibaba.fastjson.JSON.toJSONString(result);
+            assertFalse(json.contains("private contents"));
+            var data = com.alibaba.fastjson.JSON.parseObject(json);
+            assertTrue(data.getBooleanValue("ok"));
+            assertEquals(2, data.getJSONArray("changes").size());
+            var check = data.getJSONArray("checks").getJSONObject(0);
+            assertEquals("FAILED", check.getString("state"));
+            assertEquals(7, check.getIntValue("exitCode"));
+            assertTrue(check.getBooleanValue("stale"));
+        }
     }
 
     @Test public void resumeRestoresWorkspaceModelDepthAndContinuesTheSameArchive()throws Exception {

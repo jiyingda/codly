@@ -19,7 +19,9 @@ public final class CliHistory {
     private final List<TraceEvent> trace = new ArrayList<>();
 
     public CliHistory(ConversationStore store, ChatSession session) {
-        this.store = store; this.session = session; reset();
+        this.store = store; this.session = session;
+        session.changes().enable();
+        reset();
     }
     public synchronized void reset() {
         id = UUID.randomUUID().toString(); title = "新的对话"; created = Instant.now();
@@ -55,7 +57,7 @@ public final class CliHistory {
         synchronized (this) {
             if (turns.isEmpty()) return;
             store.save(new ConversationRecord(id, title, workspace.toString(), provider, model, depth,
-                    created, Instant.now(), messages, List.copyOf(turns), List.copyOf(trace), reference));
+                    created, Instant.now(), messages, List.copyOf(turns), List.copyOf(trace), reference, session.changes().snapshot(), session.progress().snapshot(), session.changes().savedChecks()));
         }
     }
 }

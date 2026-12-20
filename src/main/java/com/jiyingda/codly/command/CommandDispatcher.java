@@ -22,10 +22,14 @@ import java.util.Optional;
     GenSkillCommand.class,
     SkillCommand.class,
     SysInfoCommand.class,
-    KbCommand.class,
     ResumeCommand.class,
     PermissionsCommand.class,
     TraceCommand.class,
+    PlanCommand.class,
+    PlanCommand.Continue.class,
+    ChangeCommands.Diff.class,
+    ChangeCommands.Undo.class,
+    ChangeCommands.Rewind.class,
     ContextCommand.class,
     McpCommand.class,
     TasksCommand.class,
@@ -105,6 +109,12 @@ public class CommandDispatcher implements Runnable {
               /resume [ID]  选择或恢复历史对话
               /permissions [ask|assisted|full]  切换批准策略
               /trace [序号|all]  查看执行轨迹和详情
+              /plan [目标]  查看进度或生成只读计划，继续输入可调整
+              /plan --end  结束计划并清除排队要求，保留文件和对话
+              /continue [步骤序号]  确认执行计划或从指定步骤继续
+              /diff [--turn 轮次] [文件]  查看会话或单轮差异及验证结果
+              /undo [--turn 轮次] [文件]  撤销指定轮，默认最后一轮
+              /rewind <轮次> [文件]  恢复到该轮结束时，保留对话
               /context 查看上下文预算及项目规则
               /mcp [status|reconnect] 查看 MCP 或重新连接
               /tasks [status ID|output ID [offset]|stop ID] 管理后台任务
@@ -115,7 +125,6 @@ public class CommandDispatcher implements Runnable {
               /gen-skill 根据最近的对话自动生成一个 skill
               /skill   交互式选择并激活 skill（↑↓ 选择，Enter 确认）
               /skill-<name>  直接激活指定 skill
-              /kb      查看与管理知识包（show / section / search / scaffold / status / delete / reload）
               /quit (/exit)   退出程序
               /sysinfo 显示系统与环境信息""";
     }

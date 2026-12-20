@@ -10,6 +10,14 @@ stage=$(mktemp -d "$PWD/target/desktop.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/input" "$stage/dist"
 cp "$jar" "$stage/input/codly.jar"
+iconset="$stage/Codly.iconset"
+mkdir "$iconset"
+unzip -p "$jar" com/jiyingda/codly/desktop/Codly.png > "$stage/Codly.png"
+for size in 16 32 128 256 512; do
+  sips -Z "$size" "$stage/Codly.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -Z "$((size * 2))" "$stage/Codly.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$stage/Codly.icns"
 runtime=${CODLY_RUNTIME:-"$HOME/.codly/runtime"}
 options=()
 if [[ -x "$runtime/bin/java" ]]; then
@@ -21,6 +29,7 @@ else
   options+=(--add-modules java.se,jdk.crypto.ec,jdk.unsupported,jdk.localedata)
 fi
 jpackage --type app-image --name Codly --app-version 1.1.0 \
+  --icon "$stage/Codly.icns" \
   --mac-package-identifier com.jiyingda.codly --dest "$stage/dist" \
   --input "$stage/input" --main-jar codly.jar --main-class com.jiyingda.codly.desktop.DesktopMain \
   --java-options '-Dfile.encoding=UTF-8' --java-options '-Dcodly.desktop.bundle=true' "${options[@]}"

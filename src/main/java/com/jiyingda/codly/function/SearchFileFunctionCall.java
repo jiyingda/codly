@@ -6,6 +6,8 @@
  */
 package com.jiyingda.codly.function;
 
+import com.jiyingda.codly.core.ToolResult;
+
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.TypeReference;
 import com.jiyingda.codly.core.ConversationContext;
@@ -57,19 +59,23 @@ public class SearchFileFunctionCall implements FunctionCallApi {
 
     @Override
     public String execute(String argsJson, ConversationContext ctx) {
+        return executeResult(argsJson, ctx).text();
+    }
+
+    @Override public ToolResult executeResult(String argsJson, ConversationContext ctx) {
         try {
             Map<String, Object> args = JSON.parseObject(argsJson, new TypeReference<>() {});
             if (args == null) {
-                return "参数解析失败";
+                return ToolResult.failure("参数解析失败");
             }
             String pattern = asString(args.get("pattern"));
             if (pattern == null || pattern.isBlank()) {
-                return "未提供 pattern 参数";
+                return ToolResult.failure("未提供 pattern 参数");
             }
             String directory = asString(args.get("directory"));
-            return searchFiles(pattern, directory, ctx.getStartupPath());
+            return searchResult(pattern, directory, ctx.getStartupPath());
         } catch (Exception e) {
-            return "执行 search_file 失败：" + e.getMessage();
+            return ToolResult.failure("执行 search_file 失败：" + e.getMessage());
         }
     }
 
@@ -85,8 +91,12 @@ public class SearchFileFunctionCall implements FunctionCallApi {
     };
 
     static String searchFiles(String pattern, String directory, Path workspaceRoot) {
+        return searchResult(pattern, directory, workspaceRoot).text();
+    }
+
+    private static ToolResult searchResult(String pattern, String directory, Path workspaceRoot) {
         if (pattern == null || pattern.isBlank()) {
-            return "未提供 pattern 参数";
+            return ToolResult.failure("未提供 pattern 参数");
         }
 
         try {
@@ -140,11 +150,11 @@ public class SearchFileFunctionCall implements FunctionCallApi {
             if (results.size() >= MAX_RESULTS) {
                 output.append("\n结果过多，已截断到 ").append(MAX_RESULTS).append(" 条\n");
             }
-            return output.toString();
+            return ToolResult.success(output.toString());
         } catch (InvalidPathException e) {
-            return "搜索路径非法：" + e.getInput();
+            return ToolResult.failure("搜索路径非法：" + e.getInput());
         } catch (IOException e) {
-            return "执行 search_file 失败：" + e.getMessage();
+            return ToolResult.failure("执行 search_file 失败：" + e.getMessage());
         }
     }
 
@@ -162,6 +172,9 @@ public class SearchFileFunctionCall implements FunctionCallApi {
         }
         if (!Files.exists(normalizedPath)) {
             throw new IOException("搜索目录不存在：" + normalizedPath);
+        }
+        if (!normalizedPath.toRealPath().startsWith(root.toRealPath())) {
+            throw new IOException("不允许搜索工作区之外的目录");
         }
         if (!Files.isDirectory(normalizedPath)) {
             throw new IOException("搜索目录不是文件夹：" + normalizedPath);

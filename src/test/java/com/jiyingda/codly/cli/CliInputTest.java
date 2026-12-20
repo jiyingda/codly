@@ -36,9 +36,9 @@ public class CliInputTest {
    var candidates=new ArrayList<Candidate>();CliInput.completer(()->new ProjectContext(root,root.resolve("config"))).complete(fixture.reader,fixture.reader.getParser().parse("@src/f",6,Parser.ParseContext.COMPLETE),candidates);assertEquals(candidates.toString(),1,candidates.size());
    String line=fixture.input.read();assertTrue("补全结果："+line,line.contains("file"));assertEquals(1,new ProjectContext(root,root.resolve("config")).prepare(line).attachments().size());
   }
-  assertEquals(List.of("/kb","scaffold","demo","project with spaces"),CommandWords.parse("/kb scaffold demo \"project with spaces\""));
+  assertEquals(List.of("/plan","review","demo","project with spaces"),CommandWords.parse("/plan review demo \"project with spaces\""));
   assertEquals(List.of("/memory","delete","key with spaces"),CommandWords.parse("/memory delete key\\ with\\ spaces"));
-  assertThrows(IllegalArgumentException.class,()->CommandWords.parse("/kb \"unterminated"));
+  assertThrows(IllegalArgumentException.class,()->CommandWords.parse("/plan \"unterminated"));
  }
  static class Fixture implements AutoCloseable {
   Terminal terminal;LineReader reader;CliInput input;

@@ -6,6 +6,8 @@
  */
 package com.jiyingda.codly.function;
 
+import com.jiyingda.codly.core.ToolResult;
+
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.TypeReference;
 import com.jiyingda.codly.core.ConversationContext;
@@ -45,14 +47,18 @@ public class GrepFunctionCall implements FunctionCallApi {
 
     @Override
     public String execute(String argsJson, ConversationContext ctx) {
+        return executeResult(argsJson, ctx).text();
+    }
+
+    @Override public ToolResult executeResult(String argsJson, ConversationContext ctx) {
         try {
             Map<String, Object> args = JSON.parseObject(argsJson, new TypeReference<>() {});
             if (args == null) {
-                return "参数解析失败";
+                return ToolResult.failure("参数解析失败");
             }
             String pattern = asString(args.get("pattern"));
             if (pattern == null || pattern.isBlank()) {
-                return "未提供 pattern 参数";
+                return ToolResult.failure("未提供 pattern 参数");
             }
             String directory = asString(args.get("directory"));
             String fileGlob = asString(args.get("fileGlob"));
@@ -72,9 +78,9 @@ public class GrepFunctionCall implements FunctionCallApi {
             cmd.append(" ").append(shellQuote(searchDir));
 
             String bashArgs = JSON.toJSONString(Map.of("command", cmd.toString()));
-            return bash.execute(bashArgs, ctx);
+            return bash.executeResult(bashArgs, ctx);
         } catch (Exception e) {
-            return "执行 grep 失败：" + e.getMessage();
+            return ToolResult.failure("执行 grep 失败：" + e.getMessage());
         }
     }
 

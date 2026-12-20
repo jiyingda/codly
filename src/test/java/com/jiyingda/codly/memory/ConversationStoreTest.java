@@ -52,6 +52,42 @@ public class ConversationStoreTest {
         assertEquals("第二段", store.load("second").title());
     }
 
+    @Test public void repeatedRequestsPlansAndChecksRoundTrip() throws Exception {
+        var original = record("plan", "任务", Instant.now());
+        String prefix = "项目上下文".repeat(2000);
+        var trace = List.of(
+                TraceEvent.of("1", TraceEvent.Kind.MODEL_REQUEST, TraceEvent.Phase.START, "请求", prefix + "😀内容"),
+                TraceEvent.of("2", TraceEvent.Kind.MODEL_REQUEST, TraceEvent.Phase.START, "请求", prefix + "😁内容"));
+        var progress = new TaskProgress();
+        progress.begin("/plan 迁移");
+        progress.update("读取\n检查", 0);
+        progress.finish(null);
+        var checks = List.of(new ChangeJournal.SavedCheck(1, 2, "abc", "test", "FAILED", 7, 20L));
+        store().save(new ConversationRecord(original.id(), original.title(), original.workspace(), original.provider(),
+                original.model(), original.thinkingDepth(), original.createdAt(), original.updatedAt(),
+                original.messages(), original.turns(), trace, null, List.of(), progress.snapshot(), checks));
+        var restored = store().load(original.id());
+        assertEquals(trace, restored.trace());
+        assertEquals(progress.snapshot(), restored.progress());
+        assertEquals(checks, restored.checks());
+        String json = Files.readString(temporary.getRoot().toPath().resolve("conversations/plan.json"));
+        assertEquals(json.indexOf(prefix), json.lastIndexOf(prefix));
+    }
+
+    @Test public void staleWindowCannotOverwriteEvenWithLaterTimestamp() throws Exception {
+        var a = store();
+        var b = store();
+        Instant time = Instant.now();
+        a.save(record("shared", "初始", time));
+        b.load("shared");
+        a.save(record("shared", "新消息", time.plusSeconds(1)));
+        b.list();
+        assertThrows(java.io.IOException.class, () -> b.save(record("shared", "过期", time.plusSeconds(2))));
+        assertEquals("新消息", b.load("shared").title());
+        b.save(record("shared", "接续", time.plusSeconds(3)));
+        assertEquals("接续", a.load("shared").title());
+    }
+
     @Test public void importsLegacyMessagesWithoutOverwritingOrDuplicatingOriginalLog() throws Exception {
         Path legacy = Files.createDirectories(temporary.getRoot().toPath().resolve("legacy")).resolve("202611141200_旧版对话_abc123.txt");
         String contents = "{\"role\":\"user\",\"content\":\"继续旧任务\"}\n{\"role\":\"assistant\",\"content\":\"旧版回复\"}\n";

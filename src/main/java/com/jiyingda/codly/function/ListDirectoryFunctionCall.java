@@ -6,6 +6,8 @@
  */
 package com.jiyingda.codly.function;
 
+import com.jiyingda.codly.core.ToolResult;
+
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.TypeReference;
 import com.jiyingda.codly.core.ConversationContext;
@@ -42,6 +44,10 @@ public class ListDirectoryFunctionCall implements FunctionCallApi {
 
     @Override
     public String execute(String argsJson, ConversationContext ctx) {
+        return executeResult(argsJson, ctx).text();
+    }
+
+    @Override public ToolResult executeResult(String argsJson, ConversationContext ctx) {
         try {
             Map<String, Object> args = JSON.parseObject(argsJson, new TypeReference<>() {});
             String dirPath = args == null ? null : asString(args.get("path"));
@@ -54,9 +60,9 @@ public class ListDirectoryFunctionCall implements FunctionCallApi {
             String cmd = "ls " + flags + " " + shellQuote(targetDir);
 
             String bashArgs = JSON.toJSONString(Map.of("command", cmd));
-            return bash.execute(bashArgs, ctx);
+            return bash.executeResult(bashArgs, ctx);
         } catch (Exception e) {
-            return "执行 list_directory 失败：" + e.getMessage();
+            return ToolResult.failure("执行 list_directory 失败：" + e.getMessage());
         }
     }
 

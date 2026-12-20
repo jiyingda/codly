@@ -99,7 +99,7 @@ public class MemoryManager implements SessionMemory {
         String safeTitle = title != null ? title.replaceAll("[^a-zA-Z0-9\u4e00-\u9fa5_-]", "_") : "chat";
         currentSessionFile = BASE_PATH + "/" + dateTime + "_" + safeTitle + "_" + randomSuffix + ".txt";
 
-        logger.info("初始化会话文件：{}", currentSessionFile);
+        logger.info("初始化会话文件");
         logger.info("缓存消息数量：{}", pendingMessages.size());
 
         fileInitialized = true;
@@ -185,7 +185,7 @@ public class MemoryManager implements SessionMemory {
                 }
                 Files.writeString(Paths.get(sessionFile), sb.toString(),
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-                logger.info("批量写入成功：{} 条消息 -> {}", toWrite.size(), sessionFile);
+                logger.info("批量写入成功：{} 条消息", toWrite.size());
             } catch (IOException e) {
                 logger.error("批量写入失败：{}", e.getMessage(), e);
             }
@@ -267,6 +267,7 @@ public class MemoryManager implements SessionMemory {
             if (arr == null) return;
             for (int i = 0; i < arr.size(); i++) {
                 JSONObject obj = arr.getJSONObject(i);
+                if (obj == null || obj.getString("key") == null || obj.getString("value") == null) continue;
                 ltmEntries.add(new MemoryEntry(
                         obj.getString("key"),
                         obj.getString("value"),
@@ -355,11 +356,23 @@ public class MemoryManager implements SessionMemory {
      * 若无记忆则返回空字符串。
      */
     public synchronized String toLongTermPromptSection() {
+        return toLongTermPromptSection("");
+    }
+
+    public synchronized String toLongTermPromptSection(String query) {
         if (ltmEntries.isEmpty()) return "";
+        var entries = new ArrayList<>(ltmEntries);
+        if (entries.size() > 20) {
+            String text = query.toLowerCase(java.util.Locale.ROOT);
+            entries.sort(java.util.Comparator.comparing((MemoryEntry entry) ->
+                    !text.contains(entry.key().toLowerCase(java.util.Locale.ROOT)))
+                    .thenComparing(MemoryEntry::updatedAt, java.util.Comparator.nullsLast(java.util.Comparator.reverseOrder())));
+        }
         StringBuilder sb = new StringBuilder();
         sb.append("\n\n## User Preferences (长期记忆)\n");
         sb.append("以下是用户在之前会话中表达过的偏好，请在回复中参考：\n");
-        for (MemoryEntry entry : ltmEntries) {
+        for (MemoryEntry entry : entries.subList(0, Math.min(entries.size(), 20))) {
+            if (sb.length() + entry.key().length() + entry.value().length() > 6000) continue;
             sb.append("- **").append(entry.key()).append("**: ").append(entry.value()).append("\n");
         }
         return sb.toString();
@@ -414,10 +427,10 @@ public class MemoryManager implements SessionMemory {
             String completion = provider.complete(messages, trace, "长期记忆提取");
             if (completion == null) return;
             String response = completion.trim();
-            logger.debug("记忆提取模型返回：{}", response);
+            logger.debug("记忆提取完成");
             parseAndSaveLtmMemories(response);
         } catch (Exception e) {
-            logger.error("提取记忆失败：{}", e.getMessage(), e);
+            logger.error("提取记忆失败：{}", e.getClass().getSimpleName());
         }
     }
 
@@ -451,10 +464,10 @@ public class MemoryManager implements SessionMemory {
                 String value = obj.getString("value");
                 if (key != null && !key.isBlank() && value != null && !value.isBlank()) {
                     String result = addOrUpdateMemory(key, value);
-                    logger.info("自动提取记忆：{}", result);
+                    logger.info("已更新长期记忆");
                 }
             }
         } catch (Exception e) {
-            logger.warn("解析记忆提取结果失败：{}", e.getMessage());
+            logger.warn("解析记忆提取结果失败");
         }
     }}

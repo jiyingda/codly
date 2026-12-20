@@ -4,6 +4,9 @@ package com.jiyingda.codly.cli;
 public interface CliActions {
     void resume(String selector);
     void permissions(String mode);
+    void plan(String goal);
+    void diff(Integer turn, String file);
+    void restoreFiles(Integer turn, String file, boolean rewind);
     void trace(String selection);
     default void context(){throw new UnsupportedOperationException("尚未初始化上下文入口");}
     default void mcp(String action){throw new UnsupportedOperationException("尚未初始化 MCP 入口");}

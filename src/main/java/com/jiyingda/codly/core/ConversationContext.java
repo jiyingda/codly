@@ -32,6 +32,11 @@ public class ConversationContext {
     private volatile java.util.function.Consumer<TraceEvent> traceEvents;
     private final Map<String, String> toolTraceIds = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile ToolEvent activeTool;
+    private final TaskProgress progress = new TaskProgress();
+    public boolean canStartTool() {
+        return !cancellation.isCancelled() && !progress.pending();
+    }
+    public TaskProgress progress() { return progress; }
     private final ChangeJournal changes = new ChangeJournal();
     public ChangeJournal changes() { return changes; }
     public String toolId() { return activeTool == null ? null : activeTool.id(); }

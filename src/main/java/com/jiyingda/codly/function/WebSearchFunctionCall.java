@@ -6,6 +6,8 @@
  */
 package com.jiyingda.codly.function;
 
+import com.jiyingda.codly.core.ToolResult;
+
 import com.alibaba.fastjson.JSON;
 import com.jiyingda.codly.core.ConversationContext;
 import com.jiyingda.codly.config.Config;
@@ -65,11 +67,15 @@ public class WebSearchFunctionCall implements FunctionCallApi {
 
     @Override
     public String execute(String argsJson, ConversationContext ctx) {
+        return executeResult(argsJson, ctx).text();
+    }
+
+    @Override public ToolResult executeResult(String argsJson, ConversationContext ctx) {
         try {
             Map<String, Object> args = JSON.parseObject(argsJson, Map.class);
             String query = (String) args.get("query");
             if (query == null || query.trim().length() < 2) {
-                return "搜索参数 query 不能为空（长度 >= 2）";
+                return ToolResult.failure("搜索参数 query 不能为空（长度 >= 2）");
             }
             if (query.length() > 100) {
                 query = query.substring(0, 100);
@@ -77,7 +83,7 @@ public class WebSearchFunctionCall implements FunctionCallApi {
 
             String apiKey = Config.getIqsApiKeySafe();
             if (apiKey == null) {
-                return "不支持联网搜索。";
+                return ToolResult.failure("不支持联网搜索。");
             }
 
             String url = SEARCH_BACKEND + "/search/genericSearch?query=" + java.net.URLEncoder.encode(query, java.nio.charset.StandardCharsets.UTF_8);
@@ -87,15 +93,19 @@ public class WebSearchFunctionCall implements FunctionCallApi {
                 .get()
                 .build();
 
-            try (Response response = HTTP_CLIENT.newCall(request).execute()) {
+            var call = HTTP_CLIENT.newCall(request);
+            Runnable cancel = call::cancel;
+            var token = ctx.cancellation();
+            token.register(cancel);
+            try (Response response = call.execute()) {
                 if (!response.isSuccessful() || response.body() == null) {
-                    return "搜索请求失败，HTTP " + response.code();
+                    return ToolResult.failure("搜索请求失败，HTTP " + response.code());
                 }
                 String body = response.body().string();
                 com.alibaba.fastjson.JSONObject json = JSON.parseObject(body);
                 var pageItems = json.getJSONArray("pageItems");
                 if (pageItems == null || pageItems.isEmpty()) {
-                    return "搜索结果为空";
+                    return ToolResult.failure("搜索结果为空");
                 }
 
                 StringBuilder sb = new StringBuilder();
@@ -119,11 +129,13 @@ public class WebSearchFunctionCall implements FunctionCallApi {
                     sb.append("Text: ").append(mainText != null ? mainText : "").append("\n\n");
                     sb.append("---\n");
                 }
-                return sb.toString();
+                return ToolResult.success(sb.toString());
+            } finally {
+                token.unregister(cancel);
             }
         } catch (Exception e) {
             logger.error("搜索异常：{}", e.getMessage(), e);
-            return "搜索失败：" + e.getMessage();
+            return ToolResult.failure("搜索失败：" + e.getMessage());
         }
     }
 }

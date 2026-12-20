@@ -133,7 +133,14 @@ public final class SettingsStore {
                 throw new IllegalArgumentException("execution.checkCommands 必须是非空命令组成的数组。");
             }
         }
-        if (execution != null) integer(execution, "checkpointDays", 0, 3650);
+        if (execution != null) {
+            integer(execution, "checkpointDays", 0, 3650);
+            integer(execution, "maxRequests", 1, 500);
+            integer(execution, "maxToolCalls", 1, 2000);
+            integer(execution, "maxTurnSeconds", 1, 86400);
+            integer(execution, "maxTokens", 0, 100000000);
+            integer(execution, "maxRepeatedBatches", 1, 500);
+        }
         if(execution!=null){integer(execution,"timeoutSeconds",1,86400);integer(execution,"backgroundTimeoutSeconds",1,604800);integer(execution,"outputLimit",100,100000);}
     }
     private static void integer(JSONObject object,String key,int minimum,int maximum) {
