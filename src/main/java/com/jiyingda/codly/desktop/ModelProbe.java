@@ -23,6 +23,8 @@ final class ModelProbe {
     private final Call call;
 
     ModelProbe(String provider, String key, String url, String model) {
+        if (Config.PROVIDER_GATEWAY.equals(provider))
+            url = com.jiyingda.codly.config.GatewaySettings.normalizeBase(url) + "/chat/completions";
         boolean deep = Config.PROVIDER_DEEPSEEK.equals(provider);
         if (url.isBlank()) url = deep ? Config.DEFAULT_API_URL_DEEPSEEK : Config.DEFAULT_API_URL_QWEN;
         if (model.isBlank() && deep) model = Config.DEFAULT_DEEPSEEK_MODEL;

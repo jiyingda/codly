@@ -1,6 +1,6 @@
 # Codly
 
-Codly 是一个终端里的 AI 编程助手（CLI），支持对话式编程和工具调用。
+Codly 是一款支持桌面和命令行的 AI 编程助手。macOS 用户只需[安装一次](#macos-安装与首次使用)，即可使用 Codly.app 和 `codly` 命令。
 
 输入 `/` 在输入框下方显示紧凑的单列命令列表，最多显示 6 项，随输入筛选。↑↓ 移动选择，Tab 或 Enter 补全，再按 Enter 执行；输入完整命令可直接执行。删除 `/`、输入空格或按 Esc 立即关闭列表，继续正常编辑。普通对话中 ↑↓ 仍用于浏览历史记录。
 
@@ -19,14 +19,15 @@ Codly 是一个终端里的 AI 编程助手（CLI），支持对话式编程和�
          ( o . o )   Your AI Coding Companion
           > ^ ^ <
          /|     |\
-  ────────────────────────────────v1.0.0──
+  ────────────────────────────────v1.1.0──
 ```
 
 ## 快速开始
 
 ### 1. 环境要求
-- Java 17+
-- Maven 3.6+
+
+- macOS 统一安装包已内置 Java，无需单独安装 Java 或 Maven。
+- 运行独立 JAR 需要 Java 17+，从源码构建另需 Maven 3.6+。
 
 ### 2. 配置 API Key
 
@@ -55,12 +56,12 @@ EOF
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
-| `provider` | 否 | 当前使用的 provider：`qwen`（默认）或 `deepseek` |
+| `provider` | 否 | 当前使用的 provider：`qwen`（默认）、`deepseek` 或 `openai-compatible` |
 | `apiKey` | provider=qwen 时必填 | 通义千问 API Key |
 | `apiUrl` | 否 | 千问 API 端点地址 |
 | `defaultModel` | provider=qwen 时必填 | 千问默认模型 |
 | `availableModels` | 否 | 千问可选模型列表，供 `/model` 切换 |
-| `enableThinking` | 否 | 是否启用深度思考，对两个 provider 都生效（默认 false） |
+| `enableThinking` | 否 | 是否启用深度思考（默认 false），兼容网关按模型适配 |
 | `deepseek.apiKey` | provider=deepseek 时必填 | DeepSeek API Key |
 | `deepseek.apiUrl` | 否 | 默认 `https://api.deepseek.com/chat/completions` |
 | `deepseek.model` | 否 | 默认 `deepseek-flash` |
@@ -71,6 +72,31 @@ EOF
 
 把 `provider` 改为 `deepseek`，并填好 `deepseek.apiKey`，重启即可。`/model` 只在当前 provider 的模型列表内切换。
 启用思考时（`enableThinking: true`）显示正在思考状态，正文与完整过程分别在对话和轨迹中展示。
+
+### 使用 OpenAI 兼容网关
+
+将下列字段合并到 `~/.codly/settings.json`，保留其他服务的配置。网关有独立的密钥和地址。示例地址和密钥需要替换。
+
+```json
+{
+  "provider": "openai-compatible",
+  "openai-compatible": {
+    "name": "Model 助手",
+    "baseURL": "https://gateway.example.com/v1",
+    "apiKey": "your-gateway-key",
+    "model": "deepseek-v4-flash",
+    "availableModels": ["deepseek-v4-flash", "deepseek-v4-pro"],
+    "reasoningEffort": "high",
+    "setCacheKey": true
+  }
+}
+```
+
+- 使用 Bearer 鉴权。聊天地址为 Base URL 后接 `/chat/completions`，也接受已有该后缀的完整地址。模型列表来自同一地址前缀下的 `/models`。如果网关未开放列表接口，可手填模型 ID。
+- 桌面端打开「设置 → 模型」，选择「OpenAI 兼容网关」，填入名称、地址、密钥和默认模型。「获取模型列表」会替换表单里的候选项，默认模型始终可选。「测试模型连接」通过后点击「保存并应用」。
+- CLI 用 `/provider` 查看服务商，`/provider openai-compatible` 切换到已配置的网关。`/model` 从当前列表选择，`/model --refresh` 向网关请求最新列表。CLI 的切换和刷新只对本次运行生效。切换服务商会保留对话，继续发送时新服务商可收到历史上下文。
+- DeepSeek 模型使用 `thinking` 和 `reasoning_effort`，Qwen 使用 `enable_thinking` 和 `thinking_budget`。其他模型沿用网关默认行为。自动命名等辅助请求不携带工具。
+- `setCacheKey` 默认关闭。开启后主对话发送随机生成的 `prompt_cache_key`，同一活动会话复用，重新打开会话时更新。实际缓存行为由服务端决定。服务端返回命中数据时可在 CLI 摘要、桌面用量提示和轨迹中查看。非交互输出的 `stats.cachedTokens` 和 `stats.uncachedTokens` 仅在统计可用时返回。
 
 ### 3. 构建
 ```bash
@@ -86,12 +112,22 @@ java -jar target/codly-1.0-SNAPSHOT.jar
 
 ### macOS 安装与首次使用
 
-1. 打开与本机架构匹配的 `Codly-macOS-<架构>.dmg`，将 Codly 拖入 Applications。安装包内置 Java。本地构建版未经 Developer ID 签名和公证，macOS 可能拦截首次打开。
+1. 双击与本机架构匹配的 `Codly-macOS-<架构>.pkg`，或打开同名 DMG 后双击其中的 PKG。按系统提示完成安装，写入系统目录需要管理员授权。本地构建版未经 Developer ID 签名和公证，macOS 可能拦截首次打开。
 2. 启动 Codly，选择项目目录。没有配置文件时会自动打开「欢迎使用 Codly」。
 3. 选择模型服务，填写 API Key 和模型名称。点击「测试模型连接」会用当前表单向所填接口发送一次固定的 `Reply OK` 请求，可能产生少量费用。测试不附带项目内容或历史记录，也不会保存配置。
 4. 点击「保存并应用」，确认或编辑输入区的示例任务后点击「发送」。
 
-在 macOS 上使用 Maven 和带有 `jpackage` 的 JDK 17 运行 `./package-desktop.sh`，镜像输出到 `target/`。可用 `CODLY_RUNTIME` 指定运行时目录，默认优先使用 `~/.codly/runtime`，缺失时从构建 JDK 生成运行时。
+5. 打开终端，进入项目目录运行 `codly`。可用 `codly --version` 检查安装，或用 `codly --desktop` 从当前目录打开桌面端。
+
+安装器将 App 放在 `/Applications/Codly.app`，同时创建 `/usr/local/bin/codly` 链接。两端共用 App 内的 Java 和 JAR，读取当前用户的 `~/.codly/settings.json` 和会话归档。更新时再次安装 PKG 即可。请保持 App 的名称和位置不变。
+
+升级会备份并替换当前登录用户的旧版官方 `~/.codly/codly` 脚本，保留自定义启动器、个人数据和旧版独立 JAR。若命令仍运行旧版，请用 `type -a codly` 检查 PATH 优先级。若系统位置已有其他同名命令，安装会停止，避免覆盖。如果只删除 App，指向它的 CLI 链接也会失效。
+
+### 构建和本地更新
+
+- 在 macOS 使用 Maven 和带有 `jpackage` 的 JDK 17 运行 `./package-desktop.sh`，生成 `target/` 下的 PKG 和 DMG。已有最新 JAR 时可加 `--skip-build`。可用 `CODLY_RUNTIME` 指定运行时目录，默认优先使用 `~/.codly/runtime`，缺失时从构建 JDK 生成含 `bin/java` 的运行时。
+- 运行 `./packaging/macos/test-package.sh` 解包检查 CLI、App 签名、旧启动器迁移和冲突保护。该检查不安装到系统目录。
+- macOS 开发机可用 `./package-local.sh` 同时更新已安装的 App 和 CLI。默认备份原 App 到 `~/.codly/backups/`。其他平台继续更新独立 CLI。
 
 ### 从 JAR 启动
 
@@ -99,7 +135,7 @@ java -jar target/codly-1.0-SNAPSHOT.jar
 FlatLaf 控件主题配置位于 `src/main/resources/com/jiyingda/codly/desktop/FlatLaf.properties`。
 macOS 桌面版建议使用 Java 17.0.21
 或更新的修订版：本机 Java 17.0.18 在中英文混排时会漏画字符，同一份 JAR 在
-17.0.21 上已验证显示正常。启动脚本按 `CODLY_JAVA_HOME`、`~/.codly/runtime`、
+17.0.21 上已验证显示正常。独立 CLI 启动脚本按 `CODLY_JAVA_HOME`、`~/.codly/runtime`、
 `JAVA_HOME`、PATH 的顺序选择 Java；独立运行时无需修改系统 Java。
 本机 17.0.18 还出现过 JVM 原生线程被 macOS 以 `GUARD / SIGKILL` 终止的情况。
 构建后运行：
@@ -214,7 +250,7 @@ Qwen 开启思考时使用 `thinking_budget`，DeepSeek 使用 `reasoning_effort
 
 ### 桌面设置
 
-- **模型**：编辑 Qwen / DeepSeek 的 API Key、API URL、默认模型、可选模型与思考参数，
+- **模型**：编辑 Qwen、DeepSeek 和 OpenAI 兼容网关的密钥、地址、默认模型、可选模型与思考参数，
   以及联网搜索的 `iqsApiKey`。API Key 默认隐藏显示。保存后切换当前会话的模型客户端，保留聊天记录。
 - **Skills**：始终扫描 `~/.codly/skills/`，可添加额外绝对路径（支持 `~/`）、刷新扫描、
   预览内容并勾选默认激活项。同名 Skill 优先使用默认目录中的定义。
@@ -239,7 +275,7 @@ Qwen 开启思考时使用 `thinking_budget`，DeepSeek 使用 `reasoning_effort
       "disabled": true
     },
     "ares-mcp": {
-      "url": "https://ares.zhenguanyu.com/tutor-wb-ai-gateway/api/mcp",
+      "url": "https://xxx/api/mcp",
       "type": "http",
       "headers": {"Authorization": "Bearer YOUR_TOKEN"}
     }
@@ -313,7 +349,8 @@ codly --continue        # 继续当前工作区最近的历史
 /tasks stop <ID>        停止本进程管理的任务
 /editor                 用外部编辑器编辑长提示词，返回后确认发送
 /draft                  恢复当前项目最近草稿
-/model                  列出并切换当前使用的模型
+/provider [服务商]       查看或临时切换 qwen、deepseek、openai-compatible
+/model [--refresh]      列出并切换模型，可从兼容网关刷新列表
 /memory                 查看长期记忆
 /memory clear           清空所有长期记忆
 /memory delete <key>    删除指定长期记忆条目

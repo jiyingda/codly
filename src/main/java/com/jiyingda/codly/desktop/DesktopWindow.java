@@ -108,6 +108,8 @@ final class DesktopWindow extends JFrame {
             String model = (String) models.getSelectedItem();
             if (!busy && session != null && model != null) {
                 session.setModel(model);
+                thinkingDepth.setEnabled(session.supportsThinkingDepth() && !closing);
+                thinkingDepth.setSelectedItem(session.getThinkingDepth());
                 models.setToolTipText("模型：" + model);
             }
         });
@@ -690,11 +692,12 @@ final class DesktopWindow extends JFrame {
     }
 
     private void updateModels() {
+        String selected = session.getModel();
         models.removeAllItems();
         var available = new java.util.LinkedHashSet<>(LlmClient.getAvailableModels());
-        available.add(session.getModel());
+        available.add(selected);
         for (String model : available) models.addItem(model);
-        models.setSelectedItem(session.getModel());
+        models.setSelectedItem(selected);
         models.setToolTipText("模型：" + session.getModel());
         thinkingDepth.setSelectedItem(session.getThinkingDepth());
         thinkingDepth.setToolTipText(depthDescription(session.getThinkingDepth()));
@@ -823,9 +826,10 @@ final class DesktopWindow extends JFrame {
                     String token = update.text();
                     if (token.startsWith(AbstractLlmClient.USAGE_PREFIX)) {
                         String[] counts = token.substring(AbstractLlmClient.USAGE_PREFIX.length()).split(":");
-                        if (counts.length == 3) {
+                        if (counts.length == 3 || counts.length == 4) {
                             usage.setText("本轮 " + counts[2] + " tokens");
-                            usage.setToolTipText("输入 " + counts[0] + " / 输出 " + counts[1]);
+                            usage.setToolTipText("输入 " + counts[0] + " / 输出 " + counts[1]
+                                    + (counts.length == 4 ? " / 缓存命中 " + counts[3] : ""));
                         }
                     } else if (AbstractLlmClient.REASONING_START.equals(token)) {
                         flushText();

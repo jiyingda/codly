@@ -254,6 +254,14 @@ main() {
     echo ""
 
 
+    if [[ "$(uname -s)" == Darwin && -x /Applications/Codly.app/Contents/app/bin/codly ]]; then
+        print_info "Codly.app 已包含命令行，请通过 macOS 安装包同时更新桌面版和 CLI。"
+        return 0
+    fi
+    if [[ -L "$INSTALL_DIR/codly" ]]; then
+        print_error "已有启动器链接 $INSTALL_DIR/codly，保留原链接并停止安装。"
+        exit 1
+    fi
     check_java
     create_install_dir
     download_jar

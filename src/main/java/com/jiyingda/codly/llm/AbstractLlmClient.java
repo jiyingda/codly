@@ -35,7 +35,7 @@ import java.util.function.Consumer;
  */
 public abstract class AbstractLlmClient implements LlmProvider {
 
-    /** 流式回调中携带 usage 的哨兵前缀，格式：\0USAGE:prompt:completion:total */
+    /** 流式回调中携带 usage 的哨兵前缀，格式：\0USAGE:prompt:completion:total[:cached] */
     public static final String USAGE_PREFIX = "\u0000USAGE:";
     /** 流式回调中标记思考过程开始的哨兵 */
     public static final String REASONING_START = "\u0000REASONING:START";
@@ -237,10 +237,10 @@ public abstract class AbstractLlmClient implements LlmProvider {
     /**
      * 读取失败响应体，便于定位 4xx/5xx 的具体原因（如余额不足、参数不合法）。
      */
-    static String safeErrorBody(Response response) {
+    String safeErrorBody(Response response) {
         try {
             ResponseBody body = response.body();
-            return body == null ? "<empty>" : body.string();
+            return body == null ? "<empty>" : body.string().replace(apiKey, "[REDACTED]");
         } catch (IOException e) {
             return "<读取响应体失败: " + e.getMessage() + ">";
         }

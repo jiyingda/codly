@@ -37,6 +37,18 @@ public class StreamResponse {
         private int prompt_tokens;
         private int completion_tokens;
         private int total_tokens;
+        private Integer prompt_cache_hit_tokens;
+        private com.alibaba.fastjson.JSONObject prompt_tokens_details;
+
+        public void setPrompt_cache_hit_tokens(Integer count) { prompt_cache_hit_tokens = count; }
+        public void setPrompt_tokens_details(com.alibaba.fastjson.JSONObject details) { prompt_tokens_details = details; }
+
+        public Integer cachedTokens() {
+            Integer hit = prompt_cache_hit_tokens;
+            if (hit == null && prompt_tokens_details != null && prompt_tokens_details.get("cached_tokens") instanceof Number n)
+                hit = n.intValue();
+            return hit != null && hit >= 0 && hit <= prompt_tokens ? hit : null;
+        }
 
         public int getPrompt_tokens() { return prompt_tokens; }
         public void setPrompt_tokens(int prompt_tokens) { this.prompt_tokens = prompt_tokens; }

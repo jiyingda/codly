@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+link="${3%/}/usr/local/bin/codly"
+if [[ -L "$link" && "$(/usr/bin/readlink "$link")" == /Applications/Codly.app/Contents/app/bin/codly ]]; then
+    exit 0
+fi
+if [[ -e "$link" || -L "$link" ]]; then
+    echo "$link 已有其他命令，请先移走该文件再安装 Codly。" >&2
+    exit 1
+fi

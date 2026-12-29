@@ -17,6 +17,7 @@ public class TokenStats {
     private int promptTokens;
     private int completionTokens;
     private int totalTokens;
+    private Integer cachedTokens;
 
     public TokenStats() {
         this(System::currentTimeMillis);
@@ -37,6 +38,7 @@ public class TokenStats {
         this.promptTokens = 0;
         this.completionTokens = 0;
         this.totalTokens = 0;
+        this.cachedTokens = null;
     }
 
     public void markStart() {
@@ -58,9 +60,24 @@ public class TokenStats {
         this.chunkCount++;
     }
 
+    public void readUsage(String encoded) {
+        String[] parts = encoded.split(":");
+        if (parts.length != 3 && parts.length != 4) return;
+        try {
+            setUsage(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
+            if (parts.length == 4) {
+                int hits = Integer.parseInt(parts[3]);
+                if (hits >= 0 && hits <= promptTokens) cachedTokens = hits;
+            }
+        } catch (NumberFormatException ignored) { }
+    }
+
+    public Integer getCachedTokens() { return cachedTokens; }
+
     public void setUsage(int promptTokens, int completionTokens, int totalTokens) {
         if (promptTokens < 0 || completionTokens < 0 || totalTokens < 0) return;
         this.usageReported = true;
+        this.cachedTokens = null;
         this.promptTokens = promptTokens;
         this.completionTokens = completionTokens;
         this.totalTokens = totalTokens;
@@ -143,6 +160,7 @@ public class TokenStats {
             sb.append("📊 ").append(promptTokens).append(" prompt + ")
                     .append(completionTokens).append(" completion = ")
                     .append(totalTokens).append(" tokens");
+            if (cachedTokens != null) sb.append(" │ 缓存命中 ").append(cachedTokens).append("/").append(promptTokens);
         } else {
             sb.append("未返回 token 用量");
         }

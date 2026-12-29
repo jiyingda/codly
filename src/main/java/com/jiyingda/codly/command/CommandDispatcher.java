@@ -18,6 +18,7 @@ import java.util.Optional;
     CompactCommand.class,
     HelpCommand.class,
     ModelCommand.class,
+    ProviderCommand.class,
     MemoryCommand.class,
     GenSkillCommand.class,
     SkillCommand.class,
@@ -120,7 +121,8 @@ public class CommandDispatcher implements Runnable {
               /tasks [status ID|output ID [offset]|stop ID] 管理后台任务
               /editor 使用外部编辑器编辑草稿（Ctrl+X Ctrl+E）
               /draft 恢复最近草稿（Ctrl+X Ctrl+R）
-              /model   列出并切换模型
+              /provider [qwen|deepseek|openai-compatible]  查看或切换服务商（本次运行）
+              /model [--refresh]  列出并切换模型，--refresh 从兼容网关获取模型
               /memory  查看长期记忆（/memory clear 清空，/memory delete <key> 删除）
               /gen-skill 根据最近的对话自动生成一个 skill
               /skill   交互式选择并激活 skill（↑↓ 选择，Enter 确认）

@@ -50,7 +50,7 @@ public final class BatchRunner {
             event(options,output,"init",result);
             taskInput=prompt;attempted=true;
             session.send(prompt,chunk->{
-                if(chunk.startsWith(AbstractLlmClient.USAGE_PREFIX)){String[] counts=chunk.substring(AbstractLlmClient.USAGE_PREFIX.length()).split(":");if(counts.length==3)try{stats.setUsage(Integer.parseInt(counts[0]),Integer.parseInt(counts[1]),Integer.parseInt(counts[2]));}catch(NumberFormatException ignored){}return;}
+                if(chunk.startsWith(AbstractLlmClient.USAGE_PREFIX)){stats.readUsage(chunk.substring(AbstractLlmClient.USAGE_PREFIX.length()));return;}
                 if(chunk.equals(AbstractLlmClient.REASONING_START)){reasoning.set(true);event(options,output,"thinking",Map.of("active",true));return;}
                 if(chunk.equals(AbstractLlmClient.REASONING_END)){reasoning.set(false);return;}
                 stats.markFirstToken();stats.recordChunk();if(!reasoning.get()){answer.append(chunk);event(options,output,"message",Map.of("delta",chunk));}
@@ -88,7 +88,12 @@ public final class BatchRunner {
             result.put("task", Map.of("phase", task.phase(), "steps", task.steps(), "completed", task.completed()));
         }
         result.put("response",answer.toString());result.put("exitCode",code);result.put("ok",code==SUCCESS);
-        Map<String,Object> usage=new LinkedHashMap<>();usage.put("available",stats.hasUsage());if(stats.hasUsage()){usage.put("promptTokens",stats.getPromptTokens());usage.put("completionTokens",stats.getCompletionTokens());usage.put("totalTokens",stats.getTotalTokens());}usage.put("durationMs",stats.getTotalTimeMs());result.put("stats",usage);
+        Map<String,Object> usage=new LinkedHashMap<>();usage.put("available",stats.hasUsage());if(stats.hasUsage()){usage.put("promptTokens",stats.getPromptTokens());usage.put("completionTokens",stats.getCompletionTokens());usage.put("totalTokens",stats.getTotalTokens());}
+        if (stats.getCachedTokens() != null) {
+            usage.put("cachedTokens", stats.getCachedTokens());
+            usage.put("uncachedTokens", stats.getPromptTokens() - stats.getCachedTokens());
+        }
+        usage.put("durationMs",stats.getTotalTimeMs());result.put("stats",usage);
         if(error!=null){result.put("error",error);diagnostics.println("执行失败 ["+code+"]："+error);event(options,output,"error",Map.of("message",Objects.toString(error,"未知错误"),"exitCode",code));}
         if(options.output.equals("text")){if(!answer.isEmpty())output.println(answer);}
         else if(options.output.equals("json"))output.println(JSON.toJSONString(result));

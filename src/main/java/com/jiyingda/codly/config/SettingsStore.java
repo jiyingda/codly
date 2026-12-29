@@ -59,8 +59,11 @@ public final class SettingsStore {
     public static void validate(JSONObject settings) {
         String provider = text(settings, "provider");
         if (provider.isBlank()) provider = "qwen";
-        if (!Set.of("qwen", "deepseek").contains(provider)) {
-            throw new IllegalArgumentException("模型服务商必须为 qwen 或 deepseek。");
+        if (!Set.of("qwen", "deepseek", Config.PROVIDER_GATEWAY).contains(provider)) {
+            throw new IllegalArgumentException("模型服务商必须为 qwen、deepseek 或 openai-compatible。");
+        }
+        if (Config.PROVIDER_GATEWAY.equals(provider)) {
+            GatewaySettings.parse(settings.getJSONObject(Config.PROVIDER_GATEWAY));
         }
         if ("qwen".equals(provider)) {
             required(settings, "apiKey", "请填写通义千问 API Key。");

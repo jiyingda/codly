@@ -6,6 +6,7 @@
  */
 package com.jiyingda.codly;
 
+import com.jiyingda.codly.cli.CliOptions;
 import com.jiyingda.codly.command.CommandCompleter;
 import com.jiyingda.codly.command.CommandContext;
 import com.jiyingda.codly.config.Config;
@@ -42,7 +43,7 @@ public class CodlyMain {
     }
 
     public static int run(String[] args) {
-        var options = new com.jiyingda.codly.cli.CliOptions();
+        var options = new CliOptions();
         var arguments = new picocli.CommandLine(options);
         try {
             var parsed = arguments.parseArgs(args);
@@ -98,6 +99,6 @@ public class CodlyMain {
     }
 
     private static void printBanner() {
-        System.out.print(Banner.text("v1.0.0"));
+        System.out.print(Banner.text("v" + CliOptions.VERSION));
     }
 }

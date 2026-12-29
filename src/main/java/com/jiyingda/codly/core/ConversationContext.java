@@ -100,6 +100,7 @@ public class ConversationContext {
 
     /** 仅由 ChatSession 在保存并清空上一段对话后调用。 */
     void switchWorkspace(Path workspace) {
+        if (llmClient != null) llmClient.resetConversation();
         startupPath = workspace;
         systemInfo = SystemInfoManager.forWorkspace(workspace);
         systemPrompt = null;

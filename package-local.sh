@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Codly 本地打包部署脚本
-# 功能：Maven 打包 JAR，并替换 ~/.codly/codly.jar，供本地快速测试
+# macOS 同步更新 App 和 CLI，其他平台更新独立 CLI。
 #
 # 用法：
 #   ./package-local.sh             打包并替换（默认保留上一版本为 codly.jar.bak）
@@ -32,8 +32,8 @@ usage() {
 Codly 本地打包部署脚本
 
 用法：
-  ./package-local.sh              打包并替换 ~/.codly/codly.jar
-  ./package-local.sh --no-backup  替换时不保留上一版本备份
+  ./package-local.sh              macOS 更新 App 和 CLI，其他平台更新 ~/.codly/codly.jar
+  ./package-local.sh --no-backup  成功后不保留上一版本备份
   ./package-local.sh -h           显示本帮助
 EOF
 }
@@ -209,6 +209,14 @@ if [ "$ENTRY_COUNT" -lt 1 ]; then
 fi
 
 print_info "产物校验通过：$(ls -lh "$BUILT_JAR" | awk '{print $5}')"
+
+if [[ "$(uname -s)" == Darwin ]]; then
+    set -- --skip-build --install-local
+    if [[ "$BACKUP" == 0 ]]; then set -- "$@" --no-backup; fi
+    export JAVA_HOME="$JDK_HOME"
+    export PATH="$JDK_HOME/bin:$PATH"
+    exec "$PROJECT_ROOT/package-desktop.sh" "$@"
+fi
 
 # ---------- 替换 ----------
 

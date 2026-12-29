@@ -47,9 +47,7 @@ public final class CliDisplay implements AutoCloseable {
     }
     public synchronized void token(String token) {
         if (token.startsWith(AbstractLlmClient.USAGE_PREFIX)) {
-            String[] parts = token.substring(AbstractLlmClient.USAGE_PREFIX.length()).split(":");
-            if (parts.length == 3) try { stats.setUsage(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]), Integer.parseInt(parts[2])); }
-            catch (NumberFormatException ignored) { }
+            stats.readUsage(token.substring(AbstractLlmClient.USAGE_PREFIX.length()));
             return;
         }
         if (token.equals(AbstractLlmClient.REASONING_START)) { reasoning = true; phase("正在思考"); return; }

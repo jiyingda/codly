@@ -1,0 +1,44 @@
+#!/bin/bash
+# 开发机更新和发行包使用同一个 App。当前用户没有写权限时改用系统安装器。
+set -euo pipefail
+image=$1
+keep_backup=$2
+app=/Applications/Codly.app
+launcher="$app/Contents/app/bin/codly"
+if [[ ! -w /Applications || -L "$app" ]] || [[ -e "$app" && ! -f "$app/Contents/app/codly.jar" ]]; then
+    echo "无法安全替换 ${app}，请检查目标目录或改用 PKG 安装。" >&2
+    exit 1
+fi
+# 本机已装 PKG 时复用系统命令。旧安装的用户目录在 PATH 中可能优先于它。
+link="$HOME/.codly/codly"
+if [[ ! -e "$link" && ! -L "$link" ]]; then
+    if [[ -L /usr/local/bin/codly && "$(readlink /usr/local/bin/codly)" == "$launcher" ]]; then
+        link=""
+    elif [[ ":${PATH}:" == *":$HOME/.local/bin:"* ]]; then
+        link="$HOME/.local/bin/codly"
+    elif [[ ":${PATH}:" != *":$HOME/.codly:"* ]]; then
+        echo "当前 PATH 缺少用户命令目录，请使用 ./package-desktop.sh 生成 PKG 安装。" >&2
+        exit 1
+    fi
+fi
+mkdir -p "$HOME/.codly/backups"
+backup=$(mktemp -d "$HOME/.codly/backups/macos.XXXXXX")
+stage=$(mktemp -d /Applications/.codly-install.XXXXXX)
+trap 'rm -rf "$stage"' EXIT
+ditto "$image" "$stage/Codly.app"
+codesign --verify --deep --strict "$stage/Codly.app"
+if [[ -d "$app" ]]; then mv "$app" "$backup/Codly.original"; fi
+if ! mv "$stage/Codly.app" "$app" || ! "$launcher" --version ||
+   { [[ -n "$link" ]] && ! "$(dirname "$0")/link-cli" "$launcher" "$link"; }; then
+    if [[ -d "$app" ]]; then mv "$app" "$stage/failed.app"; fi
+    if [[ -d "$backup/Codly.original" ]]; then mv "$backup/Codly.original" "$app"; fi
+    exit 1
+fi
+if [[ ! -d "$backup/Codly.original" ]]; then
+    rmdir "$backup"
+elif [[ "$keep_backup" == 1 ]]; then
+    echo "原 App 备份在 $backup/Codly.original"
+else
+    rm -rf "$backup"
+fi
+echo "已更新 $app 和 ${link:-/usr/local/bin/codly}"

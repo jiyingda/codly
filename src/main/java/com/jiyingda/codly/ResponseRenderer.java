@@ -39,16 +39,7 @@ public class ResponseRenderer {
             chatInvoker.accept(token -> {
                 // 检测 usage 特殊标记
                 if (token.startsWith(AbstractLlmClient.USAGE_PREFIX)) {
-                    String[] parts = token.substring(AbstractLlmClient.USAGE_PREFIX.length()).split(":");
-                    if (parts.length == 3) {
-                        try {
-                            stats.setUsage(
-                                Integer.parseInt(parts[0]),
-                                Integer.parseInt(parts[1]),
-                                Integer.parseInt(parts[2])
-                            );
-                        } catch (NumberFormatException ignored) {}
-                    }
+                    stats.readUsage(token.substring(AbstractLlmClient.USAGE_PREFIX.length()));
                     return;
                 }
                 // 思考过程开始：切到灰色输出，思考内容不计入对话正文

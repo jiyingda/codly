@@ -6,7 +6,7 @@ import java.util.List;
 
 /**
  * LLM 客户端工厂类，提供统一的入口来获取 LlmProvider 实例。
- * 具体实现由配置文件的 {@code provider} 字段决定，当前支持：通义千问（qwen）、DeepSeek（deepseek）。
+ * 具体实现由配置文件的 {@code provider} 字段决定，支持通义千问、DeepSeek 和 OpenAI 兼容网关。
  */
 public class LlmClient {
 
@@ -26,10 +26,16 @@ public class LlmClient {
      * @return LlmProvider 实例
      */
     public static LlmProvider create(String model) {
-        if (Config.PROVIDER_DEEPSEEK.equals(Config.getProviderSafe())) {
-            return new DeepSeekLlmClient(model);
-        }
-        return new QwenLlmClient(model);
+        return createForProvider(Config.getProviderSafe(), model);
+    }
+
+    public static LlmProvider createForProvider(String provider, String model) {
+        return switch (provider) {
+            case Config.PROVIDER_GATEWAY -> new GatewayLlmClient(Config.gateway(), model, Config.getEnableThinkingSafe());
+            case Config.PROVIDER_DEEPSEEK -> new DeepSeekLlmClient(model);
+            case Config.PROVIDER_QWEN -> new QwenLlmClient(model);
+            default -> throw new com.jiyingda.codly.config.ConfigException("未知模型服务商，请检查 provider。");
+        };
     }
 
     /**

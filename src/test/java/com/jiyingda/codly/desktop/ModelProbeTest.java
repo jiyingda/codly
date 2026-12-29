@@ -28,7 +28,7 @@ public class ModelProbeTest {
             auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
             String route = exchange.getRequestURI().getPath();
             int code = route.equals("/bad") ? 401 : route.equals("/redirect") ? 302 : 200;
-            String response = route.equals("/ok") ? "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}" : "private-token";
+            String response = (route.equals("/ok") || route.equals("/v1/chat/completions")) ? "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}" : "private-token";
             if (code == 302) exchange.getResponseHeaders().set("Location",url+"/ok");
             byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(code, bytes.length);
@@ -60,5 +60,13 @@ public class ModelProbeTest {
             assertEquals("deepseek-flash",JSON.parseObject(payload.get()).getString("model"));
         }
         assertThrows(IllegalArgumentException.class, () -> new ModelProbe("qwen","token","https://a:b@host","model"));
+    }
+
+    @Test public void compatibleGatewayUsesFullChatEndpointAndNeverFallsBackToQwen() {
+        var result = new ModelProbe("openai-compatible", "fake", url + "/v1/", "gateway-model").run();
+        assertNull(result.field());
+        assertEquals("Bearer fake", auth.get());
+        assertEquals("gateway-model", JSON.parseObject(payload.get()).getString("model"));
+        assertThrows(IllegalArgumentException.class, () -> new ModelProbe("openai-compatible", "fake", "", "m"));
     }
 }

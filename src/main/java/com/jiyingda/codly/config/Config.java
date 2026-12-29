@@ -23,6 +23,9 @@ public class Config {
     /** provider 取值：DeepSeek */
     public static final String PROVIDER_DEEPSEEK = "deepseek";
 
+    public static final String PROVIDER_GATEWAY = "openai-compatible";
+    private JSONObject gateway;
+
     public static final String DEFAULT_API_URL_QWEN =
         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
     public static final String DEFAULT_API_URL_DEEPSEEK = "https://api.deepseek.com/chat/completions";
@@ -89,6 +92,7 @@ public class Config {
             JSONObject json = JSON.parseObject(content);
             if (json == null) throw new IllegalArgumentException();
             this.provider = json.getString("provider");
+            this.gateway = json.getJSONObject(PROVIDER_GATEWAY);
             this.apiKey = json.getString("apiKey");
             this.iqsApiKey = json.getString("iqsApiKey");
             this.enableThinking = json.getBoolean("enableThinking");
@@ -329,6 +333,7 @@ public class Config {
      * 获取当前 provider 对应的可用模型列表
      */
     public static List<String> getCurrentProviderModelsSafe() {
+        if (PROVIDER_GATEWAY.equals(getProviderSafe())) return gateway().availableModels();
         if (PROVIDER_DEEPSEEK.equals(getProviderSafe())) {
             return getDeepseekAvailableModelsSafe();
         }
@@ -352,6 +357,13 @@ public class Config {
 
     public static String getConfigPath() {
         return CONFIG_PATH;
+    }
+
+    public static GatewaySettings gateway() {
+        Config config = getInstance();
+        if (!config.configLoaded) throw new ConfigException(config.loadError);
+        try { return GatewaySettings.parse(config.gateway); }
+        catch (IllegalArgumentException error) { throw new ConfigException(error.getMessage()); }
     }
 
     public static JSONObject getMcpServers() {

@@ -1,0 +1,19 @@
+#!/bin/bash
+# 同一个入口支持从 App 内直接执行和通过 PATH 中的符号链接执行。
+set -eu
+launcher="$0"
+while [[ -L "$launcher" ]]; do
+    target=$(/usr/bin/readlink "$launcher")
+    case "$target" in
+        /*) launcher="$target" ;;
+        *)  launcher="$(/usr/bin/dirname "$launcher")/$target" ;;
+    esac
+done
+contents=$(cd -P "$(/usr/bin/dirname "$launcher")/../.." && pwd)
+java="$contents/runtime/Contents/Home/bin/java"
+jar="$contents/app/codly.jar"
+if [[ ! -x "$java" || ! -r "$jar" ]]; then
+    echo "Codly.app 缺少 Java 或 codly.jar，请重新安装 Codly。" >&2
+    exit 1
+fi
+exec "$java" -Dfile.encoding=UTF-8 -jar "$jar" "$@"

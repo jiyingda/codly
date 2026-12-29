@@ -41,6 +41,7 @@ final class AgentLoop {
             messages.set(last, Message.fromUser(progress.instructions() + "\n本轮用户输入\n" + messages.get(last).getContent()));
         }
         int[] cumulativeUsage = new int[3];
+        Integer cumulativeHits = 0;
 
         CancellationToken cancellation = ctx.cancellation();
         while (true) {
@@ -70,6 +71,7 @@ final class AgentLoop {
             StringBuilder reasoningContent = new StringBuilder();
             Map<Integer, StringBuilder> toolCallArgsBuffer = new HashMap<>();
             List<ToolCall> finalToolCalls = new ArrayList<>();
+            Integer cacheHits = null;
             int[] usageInfo = new int[3]; // [prompt_tokens, completion_tokens, total_tokens]
             boolean reasoningOpen = false;
             boolean contentRecorded = false;
@@ -81,7 +83,7 @@ final class AgentLoop {
             cancellation.register(cancelRequest);
             try (Response response = call.execute()) {
                 if (!response.isSuccessful()) {
-                    String error = AbstractLlmClient.safeErrorBody(response);
+                    String error = client.safeErrorBody(response);
                     ctx.emitTrace(TraceEvent.of(requestId, TraceEvent.Kind.MODEL_REQUEST, TraceEvent.Phase.APPEND, "模型请求 " + (depth + 1), "\nHTTP " + response.code() + "\n" + error));
                     client.logger.error("模型请求失败 HTTP {}", response.code());
                     throw new IllegalStateException("模型请求失败，HTTP " + response.code());
@@ -106,6 +108,7 @@ final class AgentLoop {
                         }
                         // 捕获 usage（通常在最后一个 chunk）
                         if (streamResponse.getUsage() != null) {
+                            cacheHits = streamResponse.getUsage().cachedTokens();
                             usageInfo[0] = streamResponse.getUsage().getPrompt_tokens();
                             usageInfo[1] = streamResponse.getUsage().getCompletion_tokens();
                             usageInfo[2] = streamResponse.getUsage().getTotal_tokens();
@@ -215,7 +218,15 @@ final class AgentLoop {
                 Map<String, Object> resultDetails = new java.util.LinkedHashMap<>();
                 resultDetails.put("content", fullContent.toString());
                 resultDetails.put("tool_calls", finalToolCalls);
-                resultDetails.put("usage", Map.of("prompt_tokens", usageInfo[0], "completion_tokens", usageInfo[1], "total_tokens", usageInfo[2]));
+                var usage = new java.util.LinkedHashMap<String, Integer>();
+                usage.put("prompt_tokens", usageInfo[0]);
+                usage.put("completion_tokens", usageInfo[1]);
+                usage.put("total_tokens", usageInfo[2]);
+                if (cacheHits != null) {
+                    usage.put("prompt_cache_hit_tokens", cacheHits);
+                    usage.put("prompt_cache_miss_tokens", usageInfo[0] - cacheHits);
+                }
+                resultDetails.put("usage", usage);
                 ctx.emitTrace(TraceEvent.of(TraceEvent.newId(), TraceEvent.Kind.MODEL_RESPONSE,
                         cancellation.isCancelled() ? TraceEvent.Phase.CANCELLED : TraceEvent.Phase.COMPLETE,
                         "模型响应 " + (depth + 1), JSON.toJSONString(resultDetails, true)));
@@ -223,9 +234,12 @@ final class AgentLoop {
                 limits.account(usageInfo[2]);
                 progress.budget(limits.describe());
                 contentRecorded = true;
+                if (cacheHits == null || usageInfo[2] <= 0) cumulativeHits = null;
+                else if (cumulativeHits != null) cumulativeHits += cacheHits;
                 if (usageInfo[2] > 0) {
                     for (int i = 0; i < 3; i++) cumulativeUsage[i] += usageInfo[i];
-                    if (onToken != null) onToken.accept(AbstractLlmClient.USAGE_PREFIX + cumulativeUsage[0] + ":" + cumulativeUsage[1] + ":" + cumulativeUsage[2]);
+                    if (onToken != null) onToken.accept(AbstractLlmClient.USAGE_PREFIX + cumulativeUsage[0] + ":" + cumulativeUsage[1] + ":" + cumulativeUsage[2]
+                            + (cumulativeHits == null ? "" : ":" + cumulativeHits));
                 }
                 // 执行所有 tool_calls，收集结果后继续循环
                 if (!finalToolCalls.isEmpty()) {

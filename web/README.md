@@ -116,6 +116,10 @@ pm2 logs codly
 
 ---
 
+## macOS 桌面端和 CLI
+
+使用 [macOS 统一安装包](../README.md#macos-安装与首次使用)，一次安装 Codly.app 和终端命令。以下脚本仅用于独立 CLI，检测到整合版 App 时会直接退出。
+
 ## 一键安装
 
 ```bash

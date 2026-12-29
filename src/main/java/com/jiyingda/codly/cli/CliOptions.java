@@ -6,8 +6,9 @@ import java.util.*;
 import com.jiyingda.codly.core.ApprovalPolicy;
 import com.jiyingda.codly.llm.ThinkingDepth;
 
-@CommandLine.Command(name="codly",version="codly 1.0.0",mixinStandardHelpOptions=true,description="交互式编程助手；resume [ID] 恢复历史；-p 以非交互方式执行")
+@CommandLine.Command(name="codly",version="codly " + CliOptions.VERSION,mixinStandardHelpOptions=true,description="交互式编程助手；resume [ID] 恢复历史；-p 以非交互方式执行")
 public final class CliOptions {
+    public static final String VERSION = "1.1.0";
     @CommandLine.Option(names="--continue",description="继续当前工作区最近的对话")public boolean continueLast;
     @CommandLine.Option(names={"-p","--prompt"},description="非交互提示词，可同时读取 stdin")public String prompt;
     @CommandLine.Option(names="--cwd",description="工作区目录")public Path cwd;

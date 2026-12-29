@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 public interface LlmProvider {
     default int estimateRequestTokens(ConversationContext context,List<Message> messages){return com.jiyingda.codly.context.ContextBudget.estimate(com.alibaba.fastjson.JSON.toJSONString(messages));}
     default void close() { }
+    default void resetConversation() { }
     default String mcpStatus(ConversationContext context,com.alibaba.fastjson.JSONObject refreshed){return "当前模型入口未提供 MCP 管理能力";}
 
     /**

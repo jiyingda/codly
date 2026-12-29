@@ -1,0 +1,24 @@
+#!/bin/bash
+# 始终以当前用户身份运行。只迁移旧版官方启动脚本，不改配置、JAR 或 shell 启动文件。
+set -euo pipefail
+launcher="${1:-/Applications/Codly.app/Contents/app/bin/codly}"
+link="${2:-$HOME/.codly/codly}"
+[[ -x "$launcher" ]] || exit 1
+if [[ -L "$link" && "$(/usr/bin/readlink "$link")" == "$launcher" ]]; then
+    exit 0
+fi
+if [[ ! -e "$link" && ! -L "$link" ]]; then
+    [[ "${3:-}" != --upgrade-only ]] || exit 0
+    mkdir -p "$(/usr/bin/dirname "$link")"
+    ln -s "$launcher" "$link"
+    exit 0
+fi
+if [[ -L "$link" || ! -f "$link" ]] || ! /usr/bin/cmp -s "$link" "$(/usr/bin/dirname "$launcher")/legacy-launcher"; then
+    echo "已保留自定义命令 ${link}，请检查 PATH 中的 codly 优先级。" >&2
+    exit 1
+fi
+backup=$(mktemp -d "$(/usr/bin/dirname "$link")/codly-backup.XXXXXX")
+cp -p "$link" "$backup/codly"
+ln -s "$launcher" "$backup/new"
+mv -f "$backup/new" "$link"
+echo "已迁移 ${link}，原启动脚本保存在 $backup/codly"

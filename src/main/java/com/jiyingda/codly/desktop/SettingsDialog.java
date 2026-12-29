@@ -4,6 +4,7 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.jiyingda.codly.config.Config;
+import com.jiyingda.codly.llm.GatewayLlmClient;
 import com.jiyingda.codly.config.SettingsStore;
 import com.jiyingda.codly.skill.Skill;
 import com.jiyingda.codly.skill.SkillLoader;
@@ -20,7 +21,7 @@ final class SettingsDialog extends JDialog {
     private final SettingsStore store;
     private final SettingsStore.Document original;
     private final Runnable onSaved;
-    private final JComboBox<String> provider = new JComboBox<>(new String[]{"qwen", "deepseek"});
+    private final JComboBox<String> provider = new JComboBox<>(new String[]{"qwen", "deepseek", Config.PROVIDER_GATEWAY});
     private final JCheckBox thinking = new JCheckBox("启用思考");
     private final Map<String, JTextField> fields = new LinkedHashMap<>();
     private final Map<String, JSpinner> limits = new LinkedHashMap<>();
@@ -32,6 +33,9 @@ final class SettingsDialog extends JDialog {
     private final JLabel feedback = new JLabel(" ");
     private final JButton probeButton = new JButton("测试模型连接");
     private ModelProbe activeProbe;
+    private final JCheckBox cacheKey = new JCheckBox("按会话发送 prompt_cache_key");
+    private final JButton fetchModels = new JButton("获取模型列表");
+    private boolean fetching;
     private boolean scanning;
     private final JButton save = new JButton("保存并应用");
     private final JButton refresh = new JButton("刷新 Skills");
@@ -139,7 +143,12 @@ final class SettingsDialog extends JDialog {
         provider.setFont(DesktopTheme.font(13, false));
         provider.setRenderer(new DefaultListCellRenderer() {
             @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focused) {
-                return super.getListCellRendererComponent(list, "deepseek".equals(value) ? "DeepSeek" : "通义千问 / Qwen", index, selected, focused);
+                String label = "deepseek".equals(value) ? "DeepSeek" : "通义千问 / Qwen";
+                if (Config.PROVIDER_GATEWAY.equals(value)) {
+                    JTextField name = fields.get(Config.PROVIDER_GATEWAY + ".name");
+                    label = name == null || name.getText().isBlank() ? "OpenAI 兼容网关" : "OpenAI 兼容 · " + name.getText();
+                }
+                return super.getListCellRendererComponent(list, label, index, selected, focused);
             }
         });
         provider.setSelectedItem(values.getString("provider") == null ? "qwen" : values.getString("provider").trim().toLowerCase());
@@ -178,6 +187,7 @@ final class SettingsDialog extends JDialog {
         row(deep, 4, "思考强度", field("deepseek.effort", deepseek.getString("reasoningEffort"), false));
         fields.get("deepseek.effort").setToolTipText("none / low / high / max，留空使用 high");
         cards.add(section("DeepSeek", "默认模型留空使用 deepseek-flash；思考强度默认为 high。", deep), "deepseek");
+        cards.add(gatewayPanel(values.getJSONObject(Config.PROVIDER_GATEWAY)), Config.PROVIDER_GATEWAY);
         layout.show(cards, (String) provider.getSelectedItem());
         provider.addActionListener(event -> {
             layout.show(cards, (String) provider.getSelectedItem());
@@ -195,6 +205,62 @@ final class SettingsDialog extends JDialog {
             if (component instanceof JComponent child) child.setAlignmentX(LEFT_ALIGNMENT);
         }
         return DesktopTheme.scroll(content, DesktopTheme.BACKGROUND);
+    }
+
+    private JPanel gatewayPanel(JSONObject settings) {
+        if (settings == null) settings = new JSONObject();
+        String prefix = Config.PROVIDER_GATEWAY + ".";
+        JPanel panel = new JPanel(new GridBagLayout());
+        panel.setOpaque(false);
+        row(panel, 0, "服务名称", field(prefix + "name", settings.getString("name"), false));
+        row(panel, 1, "Base URL", field(prefix + "url", settings.getString("baseURL"), false));
+        row(panel, 2, "API Key", field(prefix + "key", settings.getString("apiKey"), true));
+        row(panel, 3, "默认模型", field(prefix + "model", settings.getString("model"), false));
+        JPanel models = new JPanel(new BorderLayout(8, 0));
+        models.setOpaque(false);
+        models.add(field(prefix + "models", join(settings.getJSONArray("availableModels")), false));
+        fetchModels.addActionListener(event -> discoverModels(prefix));
+        models.add(fetchModels, BorderLayout.EAST);
+        row(panel, 4, "可选模型", models);
+        row(panel, 5, "思考强度", field(prefix + "effort", settings.getString("reasoningEffort"), false));
+        cacheKey.setOpaque(false);
+        cacheKey.setSelected(settings.getBooleanValue("setCacheKey"));
+        row(panel, 6, "缓存", cacheKey);
+        return section("OpenAI 兼容网关", "Base URL 填至 /v1。可选模型用逗号分隔，获取列表会替换候选项并保留默认模型。", panel);
+    }
+
+    private void discoverModels(String prefix) {
+        String url = text(prefix + "url");
+        String key = text(prefix + "key");
+        fetching = true;
+        setProbeBusy(prefix, true);
+        feedback.setText("正在获取网关模型…");
+        new SwingWorker<List<String>, Void>() {
+            @Override protected List<String> doInBackground() throws Exception {
+                return GatewayLlmClient.discover(url, key);
+            }
+            @Override protected void done() {
+                if (!isDisplayable()) return;
+                fetching = false;
+                setProbeBusy(prefix, false);
+                try {
+                    var ids = get();
+                    fields.get(prefix + "models").setText(String.join(", ", ids));
+                    if (text(prefix + "model").isBlank()) fields.get(prefix + "model").setText(ids.get(0));
+                    feedback.setText("已获取 " + ids.size() + " 个模型，保存后生效。");
+                } catch (Exception error) {
+                    feedback.setText("获取模型失败，请检查 Base URL、API Key 和网络。已保留原列表。");
+                }
+            }
+        }.execute();
+    }
+
+    private void setProbeBusy(String prefix, boolean busy) {
+        provider.setEnabled(!busy);
+        fields.forEach((name, field) -> field.setEditable(!busy || !name.startsWith(prefix)));
+        save.setEnabled(!busy && !scanning);
+        fetchModels.setEnabled(!busy);
+        probeButton.setEnabled(!busy);
     }
 
     private static JPanel section(String title, String description, JComponent body) {
@@ -359,7 +425,7 @@ final class SettingsDialog extends JDialog {
                 } catch (Exception e) { skillSummary.setText("无法扫描，请检查目录。"); }
                 scanning = false;
                 refresh.setEnabled(true);
-                save.setEnabled(activeProbe == null);
+                save.setEnabled(activeProbe == null && !fetching);
             }
         }.execute();
     }
@@ -369,7 +435,7 @@ final class SettingsDialog extends JDialog {
         DesktopTheme.field(field);
         field.setName(name);
         field.setText(value == null ? "" : value);
-        if (name.startsWith("qwen.") || name.startsWith("deepseek.")) {
+        if (name.startsWith("qwen.") || name.startsWith("deepseek.") || name.startsWith(Config.PROVIDER_GATEWAY + ".")) {
             field.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
                 public void insertUpdate(javax.swing.event.DocumentEvent e) { changed(); }
                 public void removeUpdate(javax.swing.event.DocumentEvent e) { changed(); }
@@ -420,6 +486,20 @@ final class SettingsDialog extends JDialog {
         put(deepseek, "reasoningEffort", "deepseek.effort");
         deepseek.put("availableModels", new JSONArray(parseModels(text("deepseek.models"))));
         values.put("deepseek", deepseek);
+        String prefix = Config.PROVIDER_GATEWAY + ".";
+        JSONObject gateway = values.getJSONObject(Config.PROVIDER_GATEWAY);
+        if (gateway != null || Config.PROVIDER_GATEWAY.equals(provider.getSelectedItem())
+                || !text(prefix + "url").isBlank() || !text(prefix + "key").isBlank()) {
+            if (gateway == null) gateway = new JSONObject(true);
+            put(gateway, "name", prefix + "name");
+            put(gateway, "baseURL", prefix + "url");
+            put(gateway, "apiKey", prefix + "key");
+            put(gateway, "model", prefix + "model");
+            put(gateway, "reasoningEffort", prefix + "effort");
+            gateway.put("setCacheKey", cacheKey.isSelected());
+            gateway.put("availableModels", new JSONArray(parseModels(text(prefix + "models"))));
+            values.put(Config.PROVIDER_GATEWAY, gateway);
+        }
         JSONObject skillConfig = values.getJSONObject("skills");
         if (skillConfig == null) skillConfig = new JSONObject(true);
         skillConfig.put("directories", new JSONArray(parseLines(directories.getText())));
@@ -492,7 +572,7 @@ final class SettingsDialog extends JDialog {
             modelFeedback(prefix, new ModelProbe.Result("key", "请填写 API Key。"));
             return;
         }
-        if ("qwen".equals(selected) && model.isBlank()) {
+        if (!"deepseek".equals(selected) && model.isBlank()) {
             modelFeedback(prefix, new ModelProbe.Result("model", "请填写默认模型。"));
             return;
         }
@@ -504,20 +584,14 @@ final class SettingsDialog extends JDialog {
             return;
         }
         activeProbe = probe;
-        provider.setEnabled(false);
-        fields.forEach((name, field) -> field.setEditable(!name.startsWith(prefix)));
-        save.setEnabled(false);
-        probeButton.setEnabled(false);
+        setProbeBusy(prefix, true);
         feedback.setText("正在测试模型连接…");
         new SwingWorker<ModelProbe.Result, Void>() {
             @Override protected ModelProbe.Result doInBackground() { return probe.run(); }
             @Override protected void done() {
                 if (!isDisplayable()) return;
                 activeProbe = null;
-                fields.values().forEach(field -> field.setEditable(true));
-                provider.setEnabled(true);
-                save.setEnabled(!scanning);
-                probeButton.setEnabled(true);
+                setProbeBusy(prefix, false);
                 try { modelFeedback(prefix, get()); }
                 catch (Exception e) { feedback.setText("测试未完成，请稍后重试。"); }
             }
