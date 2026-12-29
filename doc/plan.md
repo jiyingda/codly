@@ -1,320 +1,115 @@
-# Codly 项目现状审计与规划
+# Codly 项目现状与设计规划
 
-> 更新时间：2026-05-02
-> 说明：本次已按当前代码库重新核对，替换了 2026-04-19 版本中已过时的判断。
+更新于 2026-12-29。代码基线为 Codly `master` 的 `f115286`，对照 DeepSeek Harness（DSH）的 `a27af8b272`。以下现状来自源码、配置和测试用例的静态核对，未重新运行两个项目或实测模型耗时与费用。
 
----
+[README](../README.md) 说明当前用法，[TODO](TODO.md) 跟踪各版本的完成项、待办和验收。本文记录设计依据与取舍。版本号表示建议的开发顺序，不代表已经发布。
 
-## 一、项目概览（基于当前仓库）
+## 下一阶段要解决什么
 
-**Codly** 是一个基于 **Java 17** 的终端 AI 编程助手 CLI，当前代码库包含：
+优先让用户能在中断后判断**改了什么、哪些操作的结果还不确定、继续后会做什么**。例如，CLI 已改完两个文件，启动测试后进程退出。用户从桌面打开同一会话，应能看到两个文件的差异、测试任务的最后记录和需要重新检查的事项。确认继续前，系统不得重放写入或把旧测试结果显示为通过。
 
-- `src/main/java` 下 **57 个 Java 源文件**
-- `command/` 下 **9 个已注册斜杠命令**（另含 `/skill-<name>` 动态命令）
-- `function/` 下 **9 个内置工具函数**
-- `llm/` 下已抽象 `LlmProvider`，但当前仅落地 `QwenLlmClient`
+| 阶段 | 交付目标 | 进入下一阶段前要验证的行为 |
+| --- | --- | --- |
+| V1.1 收尾 | 变更审查、验证和恢复 | 文件恢复与对话恢复范围明确，归档冲突可保留两份记录 |
+| V1.2.0 | 执行日志、追加消息和中断恢复 | 杀进程后可核实未完成调用，发送前失败不丢追加要求 |
+| V1.2.1 | 大结果和项目规则按需加载 | 可找回省略内容，进入新目录时能看到适用规则 |
+| V1.2.2 | 文件版本保护、后台任务和轨迹 | 识别从读取到写入之间的外部编辑，可单独查看和停止任务 |
+| V1.2.3 | 目标、步骤与有上限的自动继续 | 关联真实执行结果，遇到阻塞或耗尽预算时停下 |
+| V1.3–V1.5 | 只读审查与工作流、并行会话与子 Agent、定时自动化 | 依次验证审查权限、工作区隔离和无人值守行为 |
 
-**当前主结构：**
+## 当前架构
 
+Java 17 单模块 Maven 项目。交互 CLI 使用 Picocli 和 JLine，桌面端使用 Swing 和 FlatLaf，非交互入口提供文本、JSON 和 JSONL。模型工厂支持 Qwen 和 DeepSeek。`web/` 用于网站和安装包分发。当前有 132 个生产 Java 文件和 33 个测试 Java 文件，测试框架为 JUnit 4。
+
+```text
+CliController / BatchRunner / DesktopWindow
+                   │
+              ChatSession ── SessionManager / MemoryManager
+                   │
+         ConversationContext ── TaskProgress / ChangeJournal / TaskManager
+                   │
+        LlmProvider → AgentLoop ── RequestContext / StreamParser / ExecutionBudget
+                         │
+                    ToolExecutor → FunctionManager → 内置工具 / HTTP MCP
+
+CliHistory / DesktopWindow → ConversationStore → 本地会话归档
 ```
-CodlyMain (启动 + 主循环)
-├── CommandDispatcher (Slash 命令路由)
-├── SessionManager (会话生命周期 / 标题 / 记忆触发)
-├── ResponseRenderer (流式输出 / Markdown 渲染 / Token 统计)
-├── QwenLlmClient (LLM 调用 + tool_calls 编排)
-├── FunctionManager (9 个内置工具)
-├── MemoryManager (会话落盘 + 长期记忆提取)
-├── SkillRegistry (skill 装载与激活)
-└── SystemInfoManager (系统/项目信息采集)
-```
-
-**当前已实现的主要能力：**
-
-- CLI 对话式编程
-- 工具调用：`read_file`、`write_file`、`edit_file`、`search_file`、`grep`、`list_directory`、`Bash`、`system_info`、`web_search`
-- 长期记忆查看与清理：`/memory`
-- skill 生成与激活：`/gen-skill`、`/skill`、`/skill-<name>`
-- 流式输出增强：Markdown 渲染、spinner、Token 统计
-
----
-
-## 二、相对旧版报告，已过时的结论
-
-以下内容在旧版 `plan.md` 中成立，但**现在已经不准确**：
-
-1. **“fastjson 1.2.83 有历史漏洞，应升级”**
-   - 当前 `pom.xml` 已升级为 **`fastjson 2.0.61`**。
-   - 这条建议应从“待处理”改为“已完成，但仍建议持续关注依赖升级”。
-
-2. **“CodlyMain 职责过重，需拆分出 SessionManager / ResponseRenderer”**
-   - 当前 `CodlyMain.java` 已明显瘦身。
-   - `SessionManager.java` 与 `ResponseRenderer.java` 已独立存在并投入使用。
-   - 这项优化应改为“已部分完成，主循环仍可继续抽象”。
-
-3. **“无输出美化 / 无 token 计数 / 无耗时统计”**
-   - 当前 `ResponseRenderer.java` 已接入：
-     - `MarkdownRenderer`
-     - `ProgressIndicator`
-     - `TokenStats`
-   - 因此旧结论已失效。
-
-4. **“仅有基础命令，缺少记忆/skill 能力”**
-   - 当前命令系统已包含 `MemoryCommand`、`GenSkillCommand`、`SkillCommand`。
-   - 能力比旧报告描述更完整。
 
-5. **“项目约 47 个 Java 文件”**
-   - 当前实际盘点结果为 **57 个 Java 文件**，旧统计已过期。
+- [ChatSession](../src/main/java/com/jiyingda/codly/core/ChatSession.java) 负责一轮输入、文件附件和项目规则、上下文压缩、取消和恢复。当前每个客户端一次操作一个活动会话。
+- [AgentLoop](../src/main/java/com/jiyingda/codly/llm/AgentLoop.java) 组织多次模型请求，校验流式响应后执行工具。相邻、免审批的本地读取和文件名搜索最多并行 4 个，结果按调用顺序回传。已有模型请求数、工具次数、耗时、Token 和重复调用预算。
+- [FunctionManager](../src/main/java/com/jiyingda/codly/function/FunctionManager.java) 在规划阶段只允许 `read_file`、`search_file` 和 `update_plan`。继续保留执行层检查，完全授权也不能绕过只读规划。
+- [ChangeJournal](../src/main/java/com/jiyingda/codly/core/ChangeJournal.java) 记录内置文件写入的前后内容和检查结果。撤销要求快照可用、版本连续且当前内容匹配。Bash、MCP 和外部修改不在自动撤销范围内。恢复归档后历史验证一律过期。
+- [ConversationStore](../src/main/java/com/jiyingda/codly/memory/ConversationStore.java) 保存消息、轨迹、进度、检查点和验证明细。文件锁和版本检查保护归档保存，项目文件仍可被其他进程修改。
 
----
+## V1.2.0 · 从正常退出恢复扩展到意外中断恢复
 
-## 三、当前仍然成立的核心问题
+### 区分操作事实和界面状态
 
-### 1. 安全性
+现有 [CLI](../src/main/java/com/jiyingda/codly/cli/CliController.java) 和 [桌面端](../src/main/java/com/jiyingda/codly/desktop/DesktopWindow.java) 主要在一轮结束后保存完整归档。写入已生效、归档尚未完成时退出，恢复后可能缺少该次写入和撤销依据。[ToolExecutor](../src/main/java/com/jiyingda/codly/llm/ToolExecutor.java) 还会在工具返回后检查取消信号，存在将已完成写入标成取消的时间窗口。
 
-| 问题 | 位置 | 严重度 | 说明 |
-|------|------|--------|------|
-| API Key 明文存储 | `~/.codly/settings.json`、`Config.java` | 中 | 当前仍为本地明文文件，无系统 Keychain 集成 |
-| Bash 执行无工作区沙箱 | `ExecBashFunctionCall.java` | 高 | 直接 `bash -c` 执行，未限制 cwd、未限制命令类别、未限制访问范围 |
-| 工具调用只有深度上限，无成本治理 | `QwenLlmClient.java` | 中 | 虽有 `MAX_TOOL_CALL_DEPTH = 10`，但缺少 token/次数/敏感工具分级策略 |
-| 文件写入非原子、无回滚 | `WriteFileFunctionCall.java`、`EditFileFunctionCall.java` | 中 | 覆盖写直接落盘，失败恢复与撤销能力缺失 |
-| Web 下载服务无认证与 HTTPS | `web/server.js` | 中 | 裸 `http` 服务，且 CORS 为 `*` |
+保留现有 JSON 归档，为每个会话增加只追加的执行日志。由共享核心记录事件，桌面、CLI 和非交互输出读取同一份状态。区分用户发起的轮次、轮次内的模型请求和工具调用，另设计划步骤 ID，避免把一次模型请求计作完成一项计划。
 
-### 2. 代码质量
+1. 首轮请求前建立可发现的会话记录。每条事件携带序号、轮次、请求或调用 ID，后台命令再关联任务 ID。流式界面刷新不逐字落盘。
+2. 请求前保存已接纳的输入及上下文引用。工具通过权限检查后、产生副作用前，保存调用意图和必要的恢复依据。写入失败时阻止尚未开始的操作。
+3. 工具返回后记录实际结果，单独记录用户取消和超时。若结果无法保存，暂停后续操作并提示核对现场。文件快照继续遵守容量、权限和保留期限制。
+4. 完整归档保存已合并的日志序号。恢复时只读取后续事件，按调用 ID 去重。旧归档没有日志时沿用现有恢复方式。日志尾部不完整时保留可确认的记录，遇到中间损坏或版本冲突时保留原件并提示。
 
-- **仍然没有测试体系**
-  - 当前仓库不存在 `src/test`，也未发现 `*Test*.java`。
-  - 核心风险点：`QwenLlmClient` 流式解析、文件工具、`MemoryManager`、`GenSkillCommand`。
+| 恢复时的证据 | 界面展示 | 继续执行策略 |
+| --- | --- | --- |
+| 模型提出了调用，完整日志可确认未进入执行 | 未开始 | 按最新要求和当前权限重新评估 |
+| 已记录执行意图，缺少可信结果 | 结果待核实 | 检查文件内容、任务和日志。无法确认的外部操作留给用户决定 |
+| 已有工具返回结果 | 已完成、失败、拒绝或取消 | 保留真实结果，跳过已确认完成的写入 |
+| 只记录了后台任务启动 | 已启动，状态待核实 | 核对任务归属和进程状态，不能仅凭旧记录显示运行中或通过 |
 
-- **魔法数字仍较多**
-  - 例子：
-    - `ReadFileFunctionCall.java`：`64KB`
-    - `WriteFileFunctionCall.java`：`256KB`
-    - `MemoryManager.java`：`FLUSH_THRESHOLD = 3`
-    - `QwenLlmClient.java`：`MAX_TOOL_CALL_DEPTH = 10`
-    - `ExecBashFunctionCall.java`：`30 秒超时`
-    - `HttpClientUtil.java`：连接/写超时 `10 秒`
+文件检查点用于恢复内容，执行日志用于判断操作进度。日志无法使本地文件、Shell 和远端 MCP 调用处于同一事务中，因此不承诺所有外部操作只执行一次。
 
-- **超长类/方法问题仍存在**
-  - `GenSkillCommand.java` 约 **270 行**，请求构造、流式解析、文件落盘耦合在同一类。
-  - `QwenLlmClient.java` 的 `doChat()` 仍承担流式解析、tool_calls 聚合、工具执行回环等多重职责。
+### 追加要求的生效时机
 
-- **文档与实现存在漂移**
-  - `README.md` 的命令列表未覆盖 `/memory`、`/gen-skill`、`/skill`。
-  - `README.md` 的工具列表只列了少数工具，未反映 `edit_file`、`grep`、`list_directory`、`web_search` 等。
-  - `CommandDispatcher.helpText()` 提到了 **`/sysinfo`**，但当前并无对应命令实现，属于用户可见不一致。
+[TaskProgress.take()](../src/main/java/com/jiyingda/codly/core/TaskProgress.java) 会清空待处理文字。[AgentLoop](../src/main/java/com/jiyingda/codly/llm/AgentLoop.java#L52) 在构建请求前就取走文字并提示「已生效」。随后上下文超限或取消时，模型可能没有收到要求。
 
-### 3. 架构设计
+建议按消息 ID 排队，区分「追加到当前任务」与「下一轮发送」。领取后暂时保留原文，构建失败或发送前取消时按原顺序退回。请求已经发出但结果未知时显示「发送结果待确认」。界面只展示能由请求记录证实的状态。新约束依旧拦截尚未启动的旧调用，正在运行的命令由用户单独停止。
 
-- **LLM Provider 抽象存在，但工厂仍写死 Qwen**
-  - `LlmProvider` 已定义通用接口。
-  - 但 `LlmClient.create()` / `create(String)` 当前都直接返回 `QwenLlmClient`。
-  - 这意味着“接口抽象已做、真正多实现尚未落地”。
+## V1.2.1 · 控制上下文占用
 
-- **Config 支持手动 reload，但不支持热更新**
-  - `Config.load()` 已存在。
-  - 但没有 `FileWatcher`、事件通知或运行中自动刷新机制。
+| 当前行为 | 设计选择 | 验证方式 |
+| --- | --- | --- |
+| [RequestContext](../src/main/java/com/jiyingda/codly/llm/RequestContext.java) 接近上限时将长工具结果裁为首 512、尾 2048 字符，模型缺少统一回读入口 | 超限结果按会话和调用 ID 保存，返回首尾、遗漏量和读取 ID。支持分页或搜索，复用已有 Bash 日志。保存失败时明确说明可用范围 | 将唯一报错放在长输出中间，验证无需重跑原命令即可定位，跨会话读取被拒绝 |
+| [ProjectContext](../src/main/java/com/jiyingda/codly/context/ProjectContext.java#L89) 枚举工作区中的子目录规则，汇总超限会阻断请求 | 初始加载全局和当前目录祖先规则，访问文件时补充适用目录规则。首次写入发现新规则时先交给模型重新评估，恢复时核对增删改 | 分别操作前后端目录，检查模型请求中的规则范围、顺序和超限提示 |
+| 系统提示词每轮包含精确到秒的时间，统计主要记录输入、输出和总量 | 保持稳定内容和工具顺序，将时间等动态信息按需追加。仅在提供方返回数据时统计缓存命中和未命中量 | 固定模型、任务和工作区，对比输入量、缓存命中率、首 Token 延迟和费用，缺失数据记为未知 |
 
-- **MemoryManager 并发边界仍需收紧**
-  - 同时使用了：
-    - `synchronized`
-    - `CompletableFuture.runAsync(...)`
-    - 额外的 `Thread` 异步提取
-  - `getInstance()` 也不是线程安全单例写法。
-  - 当前实现可用，但并发模型不够清晰。
+## V1.2.2 · 写入保护与后台任务
 
-- **命令体系仍是 Picocli + 自定义接口混搭**
-  - `CommandDispatcher` 用 `picocli` 解析。
-  - 实际执行又依赖自定义 `CliCommand.execute(ctx)`。
-  - 可维护性尚可，但设计上不够统一。
+[WorkspaceFile](../src/main/java/com/jiyingda/codly/function/WorkspaceFile.java) 已复核审批预览到实际写入之间的变化。还需要覆盖模型读到旧内容、用户在 IDE 修改、模型才发起覆盖的场景。记录每个会话最近读取的文件版本。覆盖或局部编辑前要求版本匹配，缺少依据或版本变化时重新读取。新建文件坚持仅在目标不存在时创建。恢复后重新获取版本依据。
 
-- **Function 扩展机制仍未插件化**
-  - 当前 `FunctionManager` 通过构造函数硬编码注册 9 个工具。
-  - 用户无法从外部目录动态扩展工具。
+[TaskManager](../src/main/java/com/jiyingda/codly/task/TaskManager.java) 已有任务状态、分页日志和停止能力。桌面在 [ProgressView](../src/main/java/com/jiyingda/codly/desktop/ProgressView.java) 旁增加独立后台任务列表，展开时读取增量日志，收起时停止读取。区分停止回复、停止指定进程、结束计划。轨迹按轮次、请求和调用分组，长历史分页展示。CLI 复用 `/tasks` 和同一套任务标识。
 
-### 4. 用户体验
+## V1.2.3 · 让计划进度有执行依据
 
-- **仍无 `/undo` 命令**
-  - 文件工具涉及覆盖写，但没有回滚能力。
+当前 `TaskProgress` 保存目标、步骤文本、已完成数量、阶段、待处理要求和最近 16 条摘要，每条最多 400 字符。模型可以更新步骤计数。验证通过还要核对具体命令、退出码和文件版本。
 
-- **仍无历史会话浏览/恢复命令**
-  - 虽然 `MemoryManager` 会持久化会话到 `~/.codly/memory/session/`，但 CLI 没有 `/history` 或 `/resume`。
+- **目标**记录完成条件、暂停或阻塞原因。默认由用户继续，自动继续需要显式开启。重启后保留目标，重新确认自动执行授权。
+- **计划步骤**使用稳定 ID，关联工具、变更、后台任务与检查记录。编辑计划保留历史关联，重新评估步骤不回滚文件。
+- **自动继续**仅在会话空闲、权限有效、无待处理输入、无待确认事项且仍有总预算时启动。相关命令仍在执行时等待结果。达到轮数或成本限制、重复受阻或用户暂停时停止并展示原因。
 
-- **长输出仍无分页浏览**
-  - 目前有流式渲染和统计，但没有 pager/折叠/查看器模式。
+## 后续演进与工程约束
 
-- **配置错误提示已有基础能力，但体验还可继续增强**
-  - `Config.printLoadErr()` 和 `printLlmConfigErr()` 已比旧版描述更友好。
-  - 但仍缺少交互式初始化、配置校验向导、字段级修复提示。
+- **V1.3** 先实现只读审查，采纳意见才进入修改流程。把提交前检查保存为参数化工作流，默认不提交或推送。
+- **V1.4** 先隔离会话的工作区、权限、取消信号和预算。子 Agent 支持空白上下文启动（Spawn）和继承已完成历史（Fork），先开放只读任务。并行写入使用独立 Worktree。
+- **V1.5** 工作流与 Skill、MCP 引用一起导入导出。定时执行复用非交互入口，遇到未授权操作时停止，导出包不携带凭证和原始会话。
+- **实现范围** 继续使用 Java 17、Swing、JLine 和现有模型接口。先在共享核心实现上述行为，暂缓引入全量插件框架、数据库迁移和客户端重写。
+- **数据与发布** 工作目录和审批无法限制 Bash 的全部系统访问。执行日志、轨迹、快照和结果文件可能包含敏感内容，需要限制访问、支持清理并在分享前脱敏。发布前统一 Maven、CLI、桌面和下载页版本信息，核对 macOS 签名、公证和首次安装。
 
-### 5. 工程化
+## DSH 对照与回归依据
 
-- **版本号仍为 `1.0-SNAPSHOT`**
-  - `README.md` Banner 已写 `v1.0.0`，但 `pom.xml` 仍是 `1.0-SNAPSHOT`，版本表达不一致。
+下列路径相对于 `deepseek-harness` 仓库的 `a27af8b272`。借鉴的是具体行为，Codly 的命令、界面和数据格式按上述方案独立设计。
 
-- **无 CI / 无自动化质量门禁**
-  - 当前未见 GitHub Actions / CI 配置。
+| 对照项 | DSH 源码或用例 |
+| --- | --- |
+| 持久化时机与中断结果 | `packages/session/session-checkpoint-policy/src/index.ts`、`packages/core/session/src/repair.ts` |
+| 消息领取与退回 | `packages/core/agent-loop/src/inbox.ts`、`packages/core/agent-loop/tests/inbox-settlement.spec.ts`。DSH 在步骤开始时确认领取，Codly 计划额外处理请求构建失败 |
+| 大结果与目录规则 | `packages/spill/spill-policy/src/index.ts`、`packages/context/agent-instructions/src/state.ts` |
+| 读取版本保护 | `packages/fs/fs-observation-policy/src/index.ts`，该策略在 `packages/bundle/base/cordis.patch.yml` 默认关闭 |
+| 任务面板与自动继续 | `packages/client/ui-jobs/src/client/JobActivityViews.tsx`、`packages/goal/goal-round-driver/src/index.ts` |
+| 进程中断与离线回放 | `packages/session/session-checkpoint-policy/tests/crash-recovery.e2e.ts`、`snapshots/session/` |
 
-- **日志级别配置仍偏激进**
-  - `logback.xml` 根级别为 `INFO`，但 `com.jiyingda.codly` 单独设为 `DEBUG`。
-  - 对本地调试友好，但生产使用可能放大日志噪声。
-
-- **Web 附属交付物仍是裸 Node.js 静态服务器**
-  - 适合演示下载，但不适合直接作为生产发布面。
-
----
-
-## 四、当前值得新增关注的问题
-
-这些问题在旧报告中没有明确写出，但从现状看值得补充：
-
-1. **帮助文本与实际命令不一致**
-   - `/help` 展示了 `/sysinfo`，但 `CommandDispatcher` 的 subcommands 中没有 `SysInfoCommand`。
-
-2. **命名不一致影响模型工具调用稳定性**
-   - 大多数工具名是下划线风格，如 `read_file`、`write_file`。
-   - 但 Bash 工具名是 **`Bash`**，风格不统一，可能增加 prompt/工具对齐成本。
-
-3. **`GenSkillCommand` 重复了部分 LLM 调用逻辑**
-   - 它没有复用 `LlmProvider` 的高层能力，而是自己构造请求并处理同步/流式响应。
-   - 后续如果引入多模型，会形成额外维护成本。
-
-4. **README 已落后于代码**
-   - 用户按文档理解功能边界时，会低估当前能力，也可能误解实际命令集。
-
----
-
-## 五、优化建议（按优先级重排）
-
-### 高优先级
-
-1. **建立测试体系（首要任务）**
-   - 建议引入 `JUnit 5` + `Mockito`
-   - 第一批覆盖目标：
-     - `QwenLlmClient` 的流式 chunk 解析与 tool_calls 聚合
-     - `ReadFileFunctionCall` / `WriteFileFunctionCall` / `EditFileFunctionCall`
-     - `MemoryManager` 的刷盘与长期记忆提取流程
-
-2. **加固 `Bash` 工具安全边界**
-   - 至少补上：
-     - 工作目录限制
-     - 黑白名单或高危命令拦截
-     - 超时/输出大小常量化
-     - 可选只读模式
-
-3. **补齐文件写入安全能力**
-   - 原子写入（临时文件 + rename）
-   - 写前备份
-   - `/undo` 回滚命令
-
-4. **修正文档与帮助漂移**
-   - 更新 `README.md`
-   - 修正 `/help` 中的 `/sysinfo` 条目，或补齐对应命令实现
-
-5. **把魔法数字统一下沉到常量层**
-   - 建议新增 `constants/RuntimeLimits.java` 或按模块拆分
-
-### 中优先级
-
-6. **真正落地多 LLM Provider**
-   - 保留 `LlmProvider` 接口
-   - 让 `LlmClient` 基于配置选择实现，而不是固定返回 `QwenLlmClient`
-
-7. **重构 `GenSkillCommand`**
-   - 拆成：
-     - prompt 生成
-     - LLM 调用
-     - skill 内容解析
-     - 本地保存
-   - 降低命令层耦合度
-
-8. **梳理 `MemoryManager` 并发模型**
-   - 明确：哪些路径同步、哪些路径异步、退出时如何保证一致性
-
-9. **改进配置体验**
-   - 增加 `codly --setup` 或首次启动引导
-   - 支持配置热更新或显式 reload 命令
-
-10. **统一工具命名与权限分级**
-    - 例如统一为 snake_case
-    - 对 `Bash`、写文件类工具采用更强确认策略
-
-### 低优先级
-
-11. **插件化工具机制**
-    - 支持从 `~/.codly/functions/` 或 SPI 动态加载扩展工具
-
-12. **会话历史与恢复能力**
-    - 增加 `/history`、`/resume`
-
-13. **输出分页与查看器模式**
-    - 对长回答增加 pager 或专门浏览模式
-
-14. **统一版本与发布策略**
-    - `pom.xml`、Banner、下载页面版本号统一
-    - 引入语义化版本发布流程
-
----
-
-## 六、阶段性路线图
-
-### 短期（1-2 个月）
-
-- 建立测试骨架并覆盖高风险核心模块
-- 修复 `README` / `/help` 与实现不一致问题
-- 完成文件写入原子化与基础回滚
-- 收紧 `Bash` 工具安全边界
-
-### 中期（2-4 个月）
-
-- 落地多模型 Provider 选择机制
-- 重构 `GenSkillCommand` 与 `QwenLlmClient` 的职责边界
-- 补齐会话历史浏览与恢复能力
-- 优化配置加载与 reload 体验
-
-### 长期（4-8 个月）
-
-- 插件化 Function 生态
-- 项目级记忆与上下文隔离
-- 更完整的 Web 分发与安装体验
-- 向 MCP / 外部工具生态进一步兼容
-
----
-
-## 七、总体评价（更新版）
-
-| 维度 | 评分 | 说明 |
-|------|------|------|
-| 架构设计 | ★★★★☆ | 已有清晰分层，且完成了一轮入口拆分 |
-| 功能完整性 | ★★★★☆ | CLI、工具、记忆、skill 已覆盖较多核心场景 |
-| 代码质量 | ★★★☆☆ | 可读性尚可，但缺测试、魔法数字多、局部类偏重 |
-| 安全性 | ★★★☆☆ | 文件沙箱已有基础，Bash 与 Web 暴露面仍需重点治理 |
-| 工程化 | ★★☆☆☆ | 仍缺测试、CI、版本发布规范 |
-
-**当前最核心的短板依旧是：缺少测试体系 + 高风险工具安全边界不足。**
-
-相较旧版报告，项目已经从“基础 CLI 原型”进一步演进为“具备记忆、skill、流式渲染增强能力的可用型终端 AI 助手”；但若要继续向稳定产品推进，下一阶段最值得投入的仍然是：**测试、边界、安全、文档一致性**。
-
----
-
-## 八、本次核对所依据的关键文件
-
-- `pom.xml`
-- `README.md`
-- `src/main/java/com/jiyingda/codly/CodlyMain.java`
-- `src/main/java/com/jiyingda/codly/SessionManager.java`
-- `src/main/java/com/jiyingda/codly/ResponseRenderer.java`
-- `src/main/java/com/jiyingda/codly/command/CommandDispatcher.java`
-- `src/main/java/com/jiyingda/codly/command/MemoryCommand.java`
-- `src/main/java/com/jiyingda/codly/command/GenSkillCommand.java`
-- `src/main/java/com/jiyingda/codly/function/FunctionManager.java`
-- `src/main/java/com/jiyingda/codly/function/ExecBashFunctionCall.java`
-- `src/main/java/com/jiyingda/codly/function/ReadFileFunctionCall.java`
-- `src/main/java/com/jiyingda/codly/function/WriteFileFunctionCall.java`
-- `src/main/java/com/jiyingda/codly/function/EditFileFunctionCall.java`
-- `src/main/java/com/jiyingda/codly/llm/LlmClient.java`
-- `src/main/java/com/jiyingda/codly/llm/LlmProvider.java`
-- `src/main/java/com/jiyingda/codly/llm/QwenLlmClient.java`
-- `src/main/java/com/jiyingda/codly/memory/MemoryManager.java`
-- `src/main/java/com/jiyingda/codly/skill/SkillRegistry.java`
-- `src/main/resources/logback.xml`
-- `web/server.js`
+从 V1.2.0 起复用 [AgentLoopTest](../src/test/java/com/jiyingda/codly/llm/AgentLoopTest.java) 的本地模拟服务。脱敏回放验证模型请求、工具顺序和最终文件，独立子进程测试验证异常退出后的磁盘状态。真实模型费用、首 Token 耗时和桌面操作体验单独验收。
