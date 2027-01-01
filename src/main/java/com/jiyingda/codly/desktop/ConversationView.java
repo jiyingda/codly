@@ -2,8 +2,26 @@ package com.jiyingda.codly.desktop;
 
 import com.jiyingda.codly.core.ToolEvent;
 
-import javax.swing.*;
-import java.awt.*;
+import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.JButton;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.JScrollBar;
+import javax.swing.JScrollPane;
+import javax.swing.ScrollPaneConstants;
+import javax.swing.Scrollable;
+import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
+import java.awt.BorderLayout;
+import java.awt.Container;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.GridLayout;
+import java.awt.Insets;
+import java.awt.Rectangle;
+import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.util.function.Consumer;
 
@@ -13,7 +31,9 @@ final class ConversationView extends JPanel {
     private final JScrollPane scroll;
     private final JButton latest = DesktopTheme.button("回到最新消息 ↓", false);
     private final Consumer<String> suggestion;
+    private final JLabel welcomeTitle = DesktopTheme.label("开始新任务", 26, DesktopTheme.TEXT, true);
     private AssistantCard current;
+
     private boolean hasMessages;
     private boolean following = true;
     private boolean changing;
@@ -55,6 +75,12 @@ final class ConversationView extends JPanel {
         welcome();
     }
 
+    void setProject(String name) {
+        String shortName = name.length() > 16 ? name.substring(0, 15) + "…" : name;
+        welcomeTitle.setText("默认工作区".equals(name) ? "在默认工作区开始新任务" : "在 " + shortName + " 里开始新任务");
+        welcomeTitle.setToolTipText(name);
+    }
+
     void welcome() {
         turns.clear();
         rewindButtons.clear();
@@ -65,11 +91,13 @@ final class ConversationView extends JPanel {
         hero.setOpaque(false);
         hero.setLayout(new BoxLayout(hero, BoxLayout.Y_AXIS));
         hero.setBorder(BorderFactory.createEmptyBorder(32, 0, 24, 0));
-        hero.add(DesktopTheme.label("CODLY / YOUR CODING COMPANION", 12, DesktopTheme.ACCENT, true));
+        JLabel icon = new JLabel(DesktopTheme.logo(46));
+        icon.setAlignmentX(LEFT_ALIGNMENT);
+        hero.add(icon);
         hero.add(Box.createVerticalStrut(14));
-        hero.add(DesktopTheme.label("今天，想一起完成什么？", 30, DesktopTheme.TEXT, true));
+        hero.add(welcomeTitle);
         hero.add(Box.createVerticalStrut(10));
-        hero.add(DesktopTheme.label("从理解项目、定位问题，到实现你的下一个想法。", 15, DesktopTheme.MUTED, false));
+        hero.add(DesktopTheme.label("直接输入任务，或选择一个起点。可在左侧工作区切换项目。", 14, DesktopTheme.MUTED, false));
         hero.add(Box.createVerticalStrut(24));
         JPanel suggestions = new JPanel(new GridLayout(2, 2, 12, 12));
         suggestions.setOpaque(false);
@@ -106,9 +134,11 @@ final class ConversationView extends JPanel {
         MarkdownPane body = new MarkdownPane();
         body.setFont(DesktopTheme.font(15, false));
         body.setName("message.user");
-        body.setText(text);
+        String displayed = text.startsWith("/plan ") ? "生成计划 · " + text.substring(6)
+                : text.equals("/continue") ? "确认执行 / 继续" : text;
+        body.setText(displayed);
         bubble.add(body, BorderLayout.CENTER);
-        JPanel row = new UserRow(bubble, body, text);
+        JPanel row = new UserRow(bubble, body, displayed);
         addRow(row);
         if (rewind != null && current != null && !turns.isEmpty()) {
             int completed = turns.size();
@@ -143,12 +173,24 @@ final class ConversationView extends JPanel {
         for (var turn : saved) { beginTurn(turn.user()); append(turn.assistant()); finish(turn.state()); }
     }
 
-    void changeLink(String summary, Runnable action) {
-        JPanel row = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEADING));
-        row.setOpaque(false);
-        JButton link = DesktopTheme.button(summary + "  →", false);
-        link.addActionListener(event -> action.run());
+    void changeLink(String summary, java.util.List<String> paths, Consumer<String> review) {
+        JPanel row = DesktopTheme.rounded(DesktopTheme.SURFACE, DesktopTheme.LINE, 18);
+        row.setLayout(new GridLayout(0, 1, 0, 2));
+        row.setBorder(DesktopTheme.padding(6, 8));
+        JButton link = DesktopTheme.toolbarButton(summary + "  →");
+        link.setToolTipText(summary);
+        link.setHorizontalAlignment(SwingConstants.LEFT);
+        link.setForeground(DesktopTheme.ACCENT);
+        link.addActionListener(event -> review.accept(null));
         row.add(link);
+        for (String path : paths) {
+            JButton file = DesktopTheme.toolbarButton(path.substring(path.lastIndexOf('/') + 1));
+            file.putClientProperty("html.disable", true);
+            file.setHorizontalAlignment(SwingConstants.LEFT);
+            file.setToolTipText(path);
+            file.addActionListener(event -> review.accept(path));
+            row.add(file);
+        }
         addRow(row);
         changed();
     }
@@ -247,8 +289,8 @@ final class ConversationView extends JPanel {
         private final StringBuilder raw = new StringBuilder();
         private boolean thinking;
         private String toolName;
-        private final JButton rewind = DesktopTheme.button("恢复到此处", false);
-        private final JButton copy = DesktopTheme.button("复制", false);
+        private final JButton rewind = DesktopTheme.toolbarButton("恢复到此处");
+        private final JButton copy = DesktopTheme.toolbarButton("复制");
 
         AssistantCard() {
             super(new BorderLayout());
@@ -270,6 +312,10 @@ final class ConversationView extends JPanel {
             footer.add(actions, BorderLayout.EAST);
             footer.add(state, BorderLayout.CENTER);
             answer.setOpaque(false);
+            JLabel author = DesktopTheme.label("Codly", 14, DesktopTheme.TEXT, true);
+            author.setIcon(DesktopTheme.logo(24));
+            author.setIconTextGap(7);
+            card.add(author, BorderLayout.NORTH);
             card.add(answer, BorderLayout.CENTER);
             card.add(footer, BorderLayout.SOUTH);
             add(card, BorderLayout.CENTER);

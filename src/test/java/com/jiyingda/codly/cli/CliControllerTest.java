@@ -196,6 +196,69 @@ public class CliControllerTest {
             assertTrue(f.text().contains("完整隐藏思考"));assertTrue(f.text().contains("工具尾部详情"));
         }
     }
+    @Test public void compactViewGroupsToolsAndMovesUsageToContext() throws Exception {
+        try (var f = new Fixture("", new Provider())) {
+            f.display.welcome();
+            assertEquals(1, f.text().lines().count());
+            assertTrue(f.text().contains("/help"));
+            f.display.begin();
+            for (int i = 0; i < 12; i++) {
+                f.display.tool(new ToolEvent("read" + i, "read_file", "{}", "文件原文", ToolEvent.State.RETURNED),
+                        f.session.progress());
+            }
+            f.display.tool(new ToolEvent("cmd", "Bash", "{}", "命令输出", ToolEvent.State.OUTPUT), f.session.progress());
+            f.display.tool(new ToolEvent("cmd", "Bash", "{}", "退出码 1", ToolEvent.State.FAILED), f.session.progress());
+            f.display.token("回答");
+            f.display.token(AbstractLlmClient.USAGE_PREFIX + "10:4:14");
+            assertEquals("回答", f.display.finish(false, null));
+            assertTrue(f.text(), f.text().contains("读取文件 ×12 · /trace"));
+            assertTrue(f.text().contains("退出码 1"));
+            assertFalse(f.text().contains("命令输出"));
+            assertFalse(f.text().contains("文件原文"));
+            assertFalse(f.text().contains("14 tokens"));
+            f.controller.context();
+            assertTrue(f.text().contains("14 tokens"));
+            int before = f.text().length();
+            f.display.begin();
+            f.display.token("新回答");
+            f.display.finish(false, null);
+            f.controller.context();
+            String next = f.text().substring(before);
+            assertFalse(next.contains("读取文件"));
+            assertFalse(next.contains("14 tokens"));
+        }
+    }
+
+    @Test public void narrowStatusKeepsApprovalAndClipsByColumns() throws Exception {
+        try (var f = new Fixture("", new Provider())) {
+            f.session.newConversation(temp.newFolder("很长的中文项目名称不能挤掉权限").toPath());
+            f.provider.model = "long-model-".repeat(8);
+            f.display.context(f.session, ApprovalPolicy.FULL);
+            for (int width : List.of(18, 32, 44, 80, 120)) {
+                String row = f.display.idleStatus(width);
+                assertTrue(row, row.endsWith("完全授权"));
+                assertTrue(row, new org.jline.utils.AttributedString(row).columnLength() <= width);
+            }
+        }
+    }
+
+    @Test public void historyPagesKeepGlobalIndicesAndSearchAllRecords() throws Exception {
+        Path root = temp.getRoot().toPath().toRealPath();
+        Instant now = Instant.now();
+        for (int i = 1; i <= 10; i++) store().save(record("saved-" + i, root, now.minusSeconds(i)));
+        try (var f = new Fixture("]\r9\r", new Provider())) {
+            f.controller.resume(null);
+            assertEquals(f.text(), "saved-9", f.history.id());
+            assertTrue(f.text().contains("1–8 / 10"));
+            assertTrue(f.text().contains("9–10 / 10"));
+        }
+        try (var f = new Fixture("任务saved-10\r1\r", new Provider())) {
+            f.controller.resume(null);
+            assertEquals(f.text(), "saved-10", f.history.id());
+            assertTrue(f.text().contains("1–1 / 1"));
+        }
+    }
+
     @Test public void signalCancelsActiveTurnAndAllowsAnotherTurn()throws Exception {
         CountDownLatch started=new CountDownLatch(1),released=new CountDownLatch(1);
         Provider provider=new Provider(){int requests;

@@ -16,8 +16,37 @@ import com.jiyingda.codly.llm.AbstractLlmClient;
 import com.jiyingda.codly.llm.LlmClient;
 import com.jiyingda.codly.llm.ThinkingDepth;
 
-import javax.swing.*;
-import java.awt.*;
+import javax.swing.AbstractAction;
+import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.DefaultListCellRenderer;
+import javax.swing.DefaultListModel;
+import javax.swing.JButton;
+import javax.swing.JComboBox;
+import javax.swing.JComponent;
+import javax.swing.JFileChooser;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
+import javax.swing.JList;
+import javax.swing.JOptionPane;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
+import javax.swing.KeyStroke;
+import javax.swing.ListSelectionModel;
+import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
+import javax.swing.Timer;
+import java.awt.BorderLayout;
+import java.awt.CardLayout;
+import java.awt.Color;
+import java.awt.Component;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.Insets;
+import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
@@ -25,8 +54,9 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 
-/** 单窗口、单项目的首版桌面界面。组件仅在 EDT 上访问。 */
+/** 单窗口、单活动会话的桌面工作台。组件仅在 EDT 上访问。 */
 final class DesktopWindow extends JFrame {
+    private final Path home = Path.of(System.getProperty("user.home")).toRealPath();
     private Path workspace;
     private final ChatInput input = new ChatInput(this::sendMessage);
     private final ConversationView transcript = new ConversationView(text -> {
@@ -36,17 +66,17 @@ final class DesktopWindow extends JFrame {
     private final TraceView trace = new TraceView();
     private GitWorkspace gitWorkspace;
     private final ChangesView changes = new ChangesView();
-    private final JTabbedPane conversationTabs = new JTabbedPane(JTabbedPane.TOP);
+    private Workbench workbench;
     private long traceGeneration;
-    private final JButton attach = DesktopTheme.button("添加文件", false);
-    private final ProgressView progressView = new ProgressView();
-    private final JButton plan = DesktopTheme.button("生成计划", false);
+    private final JButton attach = DesktopTheme.toolbarButton("＋ 文件");
+    private ProgressView progressView;
+    private final JButton plan = DesktopTheme.toolbarButton("生成计划");
     private final JButton proceed = DesktopTheme.button("确认执行 / 继续", true);
-    private final JButton retryStep = DesktopTheme.button("重试步骤", false);
-    private final JButton endPlan = DesktopTheme.button("结束计划", false);
+    private final JButton retryStep = DesktopTheme.toolbarButton("重试步骤");
+    private final JButton endPlan = DesktopTheme.toolbarButton("结束计划");
     private final JButton steer = DesktopTheme.button("追加要求", false);
     private final JButton send = new JButton("发送");
-    private final JButton settings = new JButton("设置");
+    private final JButton settings = DesktopTheme.toolbarButton("设置");
     private final JButton stop = new JButton("停止");
     private final JComboBox<String> models = new JComboBox<>();
     private final JComboBox<ThinkingDepth> thinkingDepth = new JComboBox<>(ThinkingDepth.values());
@@ -58,7 +88,7 @@ final class DesktopWindow extends JFrame {
     private final JLabel rounds = DesktopTheme.label("开始你的第一个任务", 12, DesktopTheme.MUTED, false);
     private final JButton currentChat = DesktopTheme.button("新的对话", false);
     private final JButton newChat = DesktopTheme.button("＋ 新对话", false);
-    private final JButton newChatDirectory = DesktopTheme.button("▾", false);
+    private final JButton newChatDirectory = DesktopTheme.toolbarButton("切换");
     private final JLabel projectName = DesktopTheme.label("", 14, DesktopTheme.TEXT, true);
     private final JLabel projectPath = DesktopTheme.label("", 11, DesktopTheme.MUTED, false);
     private final JPanel sidebar = new JPanel();
@@ -82,7 +112,7 @@ final class DesktopWindow extends JFrame {
     });
     private final DefaultListModel<ConversationRecord.Summary> historyModel = new DefaultListModel<>();
     private final JList<ConversationRecord.Summary> historyList = new JList<>(historyModel);
-    private final JButton refreshHistory = DesktopTheme.button("↻", false);
+    private final JButton refreshHistory = DesktopTheme.toolbarButton("↻");
     private final Timer historySaveTimer = new Timer(500, event -> saveCurrentAsync());
     private String conversationId = java.util.UUID.randomUUID().toString();
     private java.time.Instant conversationCreated = java.time.Instant.now();
@@ -90,7 +120,7 @@ final class DesktopWindow extends JFrame {
     private ConversationRecord loadedRecord;
     private java.util.concurrent.Future<?> lastHistorySave = java.util.concurrent.CompletableFuture.completedFuture(null);
 
-    DesktopWindow(Path workspace) {
+    DesktopWindow(Path workspace) throws java.io.IOException {
         super("Codly");
         this.workspace = workspace;
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
@@ -129,11 +159,11 @@ final class DesktopWindow extends JFrame {
         newChatDirectory.setName("chat.chooseWorkspace");
         newChatDirectory.setToolTipText("选择其他目录并开始新对话");
         newChatDirectory.addActionListener(event -> chooseWorkspace());
-        currentChat.addActionListener(event -> { transcript.scrollToLatest(); input.requestFocusInWindow(); });
+        currentChat.addActionListener(event -> { workbench.select(Workbench.View.CHAT); transcript.scrollToLatest(); input.requestFocusInWindow(); });
         int menu = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
         bindShortcut(java.awt.event.KeyEvent.VK_COMMA, menu, "settings", () -> openSettings());
         bindShortcut(java.awt.event.KeyEvent.VK_N, menu, "new-chat", this::newConversation);
-        bindShortcut(java.awt.event.KeyEvent.VK_ESCAPE, 0, "stop", () -> { if (currentTurn != null) cancel(); });
+        bindShortcut(java.awt.event.KeyEvent.VK_ESCAPE, 0, "stop", () -> { if (currentTurn != null) cancel(); else workbench.select(Workbench.View.CHAT); });
         addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent e) { closeWindow(); }
         });
@@ -150,25 +180,40 @@ final class DesktopWindow extends JFrame {
     private void buildLayout() {
         JPanel root = new JPanel(new BorderLayout());
         root.setBackground(DesktopTheme.BACKGROUND);
+        buildSidebar();
+        root.add(sidebar, BorderLayout.WEST);
+        JButton toggle = DesktopTheme.toolbarButton("☰");
+        toggle.setToolTipText("展开或收起侧栏");
+        toggle.addActionListener(event -> { sidebar.setVisible(!sidebar.isVisible()); root.revalidate(); });
+        transcript.onRewind(this::rewindFiles);
+        changes.onUndo(this::undoChanges);
+        workbench = new Workbench(toggle, chatTitle, transcript, buildComposer(), changes, buildTaskPanel(), trace);
+        root.add(workbench, BorderLayout.CENTER);
+        setContentPane(root);
+    }
+
+    private void buildSidebar() {
         sidebar.setLayout(new BoxLayout(sidebar, BoxLayout.Y_AXIS));
         sidebar.setBackground(DesktopTheme.SIDEBAR);
-        sidebar.setBorder(DesktopTheme.padding(20, 16));
-        sidebar.setPreferredSize(new Dimension(244, 600));
-        sidebar.add(DesktopTheme.label("Codly", 22, DesktopTheme.TEXT, true));
-        sidebar.add(Box.createVerticalStrut(5));
-        sidebar.add(DesktopTheme.label("你的 AI 编程工作台", 12, DesktopTheme.MUTED, false));
-        sidebar.add(Box.createVerticalStrut(20));
-        newChat.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
-        JPanel newChatActions = new JPanel(new BorderLayout(4, 0));
-        newChatActions.setOpaque(false);
-        newChatActions.setAlignmentX(Component.LEFT_ALIGNMENT);
-        newChatActions.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
-        newChatActions.add(newChat, BorderLayout.CENTER);
-        newChatActions.add(newChatDirectory, BorderLayout.EAST);
-        sidebar.add(newChatActions);
-        sidebar.add(Box.createVerticalStrut(18));
-        sidebar.add(DesktopTheme.label("工作区", 12, DesktopTheme.MUTED, true));
-        sidebar.add(Box.createVerticalStrut(8));
+        sidebar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 0, 1, DesktopTheme.LINE), DesktopTheme.padding(14, 12)));
+        sidebar.setPreferredSize(new Dimension(212, 600));
+        JLabel brand = DesktopTheme.label("Codly", 19, DesktopTheme.TEXT, true);
+        brand.setIcon(DesktopTheme.logo(30));
+        brand.setIconTextGap(8);
+        sidebar.add(brand);
+        sidebar.add(Box.createVerticalStrut(16));
+        newChat.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
+        newChat.setHorizontalAlignment(SwingConstants.LEFT);
+        sidebar.add(newChat);
+        sidebar.add(Box.createVerticalStrut(16));
+        JPanel project = new JPanel(new BorderLayout());
+        project.setOpaque(false);
+        project.setAlignmentX(Component.LEFT_ALIGNMENT);
+        project.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
+        project.add(DesktopTheme.label("工作区", 12, DesktopTheme.MUTED, true), BorderLayout.WEST);
+        project.add(newChatDirectory, BorderLayout.EAST);
+        sidebar.add(project);
         updateWorkspaceLabels();
         sidebar.add(projectName);
         sidebar.add(Box.createVerticalStrut(4));
@@ -194,17 +239,22 @@ final class DesktopWindow extends JFrame {
         historyList.setName("conversation.history");
         historyList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         historyList.setBackground(DesktopTheme.SIDEBAR);
-        historyList.setFixedCellHeight(58);
-        historyList.setFixedCellWidth(194);
+        historyList.setFixedCellWidth(164);
         historyList.setCellRenderer((list, value, index, selected, focus) -> {
             JPanel row = new JPanel(new BorderLayout(0, 4));
             row.setBackground(selected ? DesktopTheme.TINT : DesktopTheme.SIDEBAR);
-            row.setBorder(DesktopTheme.padding(8, 8));
+            row.setBorder(DesktopTheme.padding(5, 7));
             JLabel name = DesktopTheme.label(value.title(), 13, DesktopTheme.TEXT, selected);
             name.putClientProperty("html.disable", true);
-            row.add(name, BorderLayout.NORTH);
-            String project = value.workspace() == null || value.workspace().isBlank() ? "旧版记录" : Path.of(value.workspace()).getFileName() == null ? value.workspace() : Path.of(value.workspace()).getFileName().toString();
-            row.add(DesktopTheme.label(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault()).format(value.updatedAt()) + " · " + shorten(project, 9), 11, DesktopTheme.MUTED, false), BorderLayout.SOUTH);
+            row.add(name, BorderLayout.CENTER);
+            String group = historyGroup(value.updatedAt());
+            if (index == 0 || !group.equals(historyGroup(historyModel.get(index - 1).updatedAt()))) {
+                JLabel heading = DesktopTheme.label(group, 11, DesktopTheme.MUTED, true);
+                heading.setBorder(BorderFactory.createEmptyBorder(5, 0, 3, 0));
+                row.add(heading, BorderLayout.NORTH);
+            }
+            String historyProject = value.workspace() == null || value.workspace().isBlank() ? "旧版记录" : Path.of(value.workspace()).getFileName() == null ? value.workspace() : Path.of(value.workspace()).getFileName().toString();
+            row.add(DesktopTheme.label(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(java.time.ZoneId.systemDefault()).format(value.updatedAt()) + " · " + shorten(historyProject, 9), 11, DesktopTheme.MUTED, false), BorderLayout.SOUTH);
             row.setToolTipText(value.title() + " · " + (value.workspace() == null ? "" : value.workspace()));
             return row;
         });
@@ -214,52 +264,28 @@ final class DesktopWindow extends JFrame {
         historyScroll.setMinimumSize(new Dimension(0, 65));
         sidebar.add(historyScroll);
         sidebar.add(Box.createVerticalStrut(12));
-        DesktopTheme.button(settings, false);
+        settings.setHorizontalAlignment(SwingConstants.LEFT);
         settings.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
         sidebar.add(settings);
-        sidebar.add(Box.createVerticalStrut(12));
-        sidebar.add(DesktopTheme.label("本地项目 · 按所选策略批准", 11, DesktopTheme.MUTED, false));
-        root.add(sidebar, BorderLayout.WEST);
+    }
 
-        JPanel main = new JPanel(new BorderLayout());
-        main.setBackground(DesktopTheme.BACKGROUND);
-        JPanel header = new JPanel(new BorderLayout(14, 0));
-        header.setBackground(DesktopTheme.BACKGROUND);
-        header.setBorder(DesktopTheme.padding(10, 24));
-        header.setPreferredSize(new Dimension(284, 56));
-        JButton toggle = DesktopTheme.button("☰", false);
-        toggle.setToolTipText("展开或收起侧栏");
-        toggle.addActionListener(event -> { sidebar.setVisible(!sidebar.isVisible()); root.revalidate(); });
-        JPanel title = new JPanel(new BorderLayout(12, 0));
-        title.setOpaque(false);
-        title.add(toggle, BorderLayout.WEST);
-        title.add(chatTitle, BorderLayout.CENTER);
-        header.add(title, BorderLayout.CENTER);
-        conversationTabs.setName("conversation.tabs");
-        conversationTabs.setFont(DesktopTheme.font(14, false));
-        conversationTabs.putClientProperty(com.formdev.flatlaf.FlatClientProperties.TABBED_PANE_LEADING_COMPONENT, header);
-        conversationTabs.putClientProperty(com.formdev.flatlaf.FlatClientProperties.TABBED_PANE_TAB_HEIGHT, 56);
-        conversationTabs.putClientProperty(com.formdev.flatlaf.FlatClientProperties.TABBED_PANE_MINIMUM_TAB_WIDTH, 84);
-        conversationTabs.putClientProperty(com.formdev.flatlaf.FlatClientProperties.TABBED_PANE_MAXIMUM_TAB_WIDTH, 84);
-        conversationTabs.putClientProperty(com.formdev.flatlaf.FlatClientProperties.TABBED_PANE_TAB_TYPE,
-                com.formdev.flatlaf.FlatClientProperties.TABBED_PANE_TAB_TYPE_UNDERLINED);
-        conversationTabs.setBackground(DesktopTheme.BACKGROUND);
-        conversationTabs.addTab("对话", transcript);
-        transcript.onRewind(this::rewindFiles);
-        changes.onUndo(this::undoChanges);
-        conversationTabs.addTab("变更", changes);
-        conversationTabs.addTab("轨迹", trace);
-        JPanel task = new JPanel(new BorderLayout(8, 8));
-        task.setBorder(BorderFactory.createEmptyBorder(16, 20, 16, 20));
-        task.setBackground(DesktopTheme.BACKGROUND);
-        task.add(progressView, BorderLayout.CENTER);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+    private static String historyGroup(java.time.Instant updated) {
+        var date = updated.atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+        var today = java.time.LocalDate.now();
+        if (date.equals(today)) return "今天";
+        return date.isAfter(today.minusDays(7)) ? "近 7 天" : "更早";
+    }
+
+    private ProgressView buildTaskPanel() {
+        JPanel actions = new JPanel(new BorderLayout(0, 4));
         actions.setOpaque(false);
-        actions.add(plan);
-        actions.add(proceed);
-        actions.add(steer);
-        actions.add(retryStep);
-        actions.add(endPlan);
+        actions.setMaximumSize(new Dimension(Integer.MAX_VALUE, 78));
+        actions.add(proceed, BorderLayout.NORTH);
+        JPanel secondary = new JPanel(new FlowLayout(FlowLayout.CENTER, 4, 2));
+        secondary.setOpaque(false);
+        secondary.add(retryStep);
+        secondary.add(endPlan);
+        actions.add(secondary, BorderLayout.CENTER);
         retryStep.addActionListener(event -> {
             if (!input.getText().isBlank()) {
                 status.setText("请先发送或清空输入框中的草稿");
@@ -281,9 +307,20 @@ final class DesktopWindow extends JFrame {
             setBusy(false);
             saveCurrentAsync();
         });
-        task.add(actions, BorderLayout.SOUTH);
-        conversationTabs.addTab("任务", task);
-        conversationTabs.addChangeListener(event -> refreshProgress());
+        progressView = new ProgressView(actions, check -> {
+            changes.openCheck(session.changes(), check);
+            workbench.select(Workbench.View.CHANGES);
+        }, this::rerunCheck, () -> workbench.select(Workbench.View.TRACE));
+        progressView.addHierarchyListener(event -> {
+            if ((event.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) != 0 && progressView.isShowing()) {
+                refreshProgress();
+            }
+        });
+        return progressView;
+    }
+
+    private JPanel buildComposer() {
+        plan.setToolTipText("只读分析目标，确认计划后再执行");
         plan.addActionListener(event -> {
             if (input.getText().isBlank()) {
                 status.setText("请先在输入框填写目标，再点击生成计划");
@@ -308,7 +345,6 @@ final class DesktopWindow extends JFrame {
                 refreshProgress();
             } else status.setText("请填写要求，或等待本轮结束后发送");
         });
-        main.add(conversationTabs, BorderLayout.CENTER);
 
         JPanel bottom = new JPanel(new BorderLayout(0, 6)) {
             @Override public void doLayout() {
@@ -319,11 +355,11 @@ final class DesktopWindow extends JFrame {
         };
         bottom.setBackground(DesktopTheme.BACKGROUND);
         bottom.setBorder(BorderFactory.createEmptyBorder(0, DesktopTheme.CONTENT_GUTTER, 12, DesktopTheme.CONTENT_GUTTER));
-        JPanel composer = DesktopTheme.rounded(DesktopTheme.SURFACE, DesktopTheme.LINE, 20);
+        JPanel composer = DesktopTheme.rounded(DesktopTheme.SURFACE, new Color(0xD8D9E4), 26);
         composer.setLayout(new BorderLayout(0, 6));
-        composer.setBorder(DesktopTheme.padding(8, 12));
+        composer.setBorder(DesktopTheme.padding(11, 12));
         composer.add(DesktopTheme.scroll(input, DesktopTheme.SURFACE), BorderLayout.CENTER);
-        JPanel controls = new JPanel(new BorderLayout(12, 0));
+        JPanel controls = new JPanel(new BorderLayout(4, 0));
         controls.setOpaque(false);
         JPanel policyControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
         policyControls.setOpaque(false);
@@ -350,7 +386,9 @@ final class DesktopWindow extends JFrame {
         attach.setToolTipText("搜索项目文件、选择行范围或查看上下文与规则");
         attach.addActionListener(e -> chooseFiles(List.of()));
         policyControls.add(attach);
-        policyControls.add(Box.createHorizontalStrut(6));
+        policyControls.add(plan);
+        policyControls.add(steer);
+        policyControls.add(Box.createHorizontalStrut(4));
         policyControls.add(approvalPolicies);
         new java.awt.dnd.DropTarget(input, java.awt.dnd.DnDConstants.ACTION_COPY,
                 new java.awt.dnd.DropTargetAdapter() {
@@ -384,12 +422,12 @@ final class DesktopWindow extends JFrame {
         models.setName("chat.model");
         models.getAccessibleContext().setAccessibleName("模型");
         models.setFont(DesktopTheme.font(13, false));
-        models.setPreferredSize(new Dimension(150, 30));
+        models.setPreferredSize(new Dimension(136, 30));
         models.setMaximumRowCount(12);
         thinkingDepth.setName("chat.thinkingDepth");
         thinkingDepth.getAccessibleContext().setAccessibleName("思考深度");
         thinkingDepth.setFont(DesktopTheme.font(13, false));
-        thinkingDepth.setPreferredSize(new Dimension(116, 30));
+        thinkingDepth.setPreferredSize(new Dimension(102, 30));
         thinkingDepth.setRenderer(new DefaultListCellRenderer() {
             @Override public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focused) {
                 JLabel label = (JLabel) super.getListCellRendererComponent(list, value, index, selected, focused);
@@ -397,12 +435,17 @@ final class DesktopWindow extends JFrame {
                 return label;
             }
         });
+        for (JComboBox<?> combo : List.of(approvalPolicies, models, thinkingDepth)) {
+            combo.putClientProperty(com.formdev.flatlaf.FlatClientProperties.STYLE,
+                    "border: 0,0,0,0; padding: 4,6,4,4; buttonStyle: none; buttonBackground: #ffffff; buttonFocusedBackground: #efedff; "
+                            + "buttonArrowColor: #667085; buttonHoverArrowColor: #6458e8; buttonPressedArrowColor: #6458e8");
+        }
         DesktopTheme.button(send, true);
         DesktopTheme.button(stop, false);
         actionHost.setOpaque(false);
         actionHost.add(send, "send");
         actionHost.add(stop, "stop");
-        JPanel modelControls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        JPanel modelControls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
         modelControls.setOpaque(false);
         modelControls.add(models);
         modelControls.add(thinkingDepth);
@@ -412,17 +455,15 @@ final class DesktopWindow extends JFrame {
         bottom.add(composer, BorderLayout.CENTER);
         JPanel footer = new JPanel(new BorderLayout(20, 0));
         footer.setOpaque(false);
-        JPanel state = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        JPanel state = new JPanel(new BorderLayout(6, 0));
         state.setOpaque(false);
-        status.setPreferredSize(new Dimension(420, 18));
-        state.add(stateDot);
-        state.add(status);
+        status.addPropertyChangeListener("text", e -> status.setToolTipText(status.getText()));
+        state.add(stateDot, BorderLayout.WEST);
+        state.add(status, BorderLayout.CENTER);
         footer.add(state, BorderLayout.CENTER);
         footer.add(usage, BorderLayout.EAST);
         bottom.add(footer, BorderLayout.SOUTH);
-        main.add(bottom, BorderLayout.SOUTH);
-        root.add(main, BorderLayout.CENTER);
-        setContentPane(root);
+        return bottom;
     }
 
     private void bindShortcut(int key, int modifiers, String name, Runnable action) {
@@ -552,7 +593,8 @@ final class DesktopWindow extends JFrame {
                     trace.restore(record.trace());
                     transcript.restore(record.turns());
                     resetChanges();
-                    conversationTabs.setSelectedIndex(0);
+                    workbench.select(Workbench.View.CHAT);
+                    progressView.scrollToTop();
                     updateTitle(record.title());
                     input.setText("");
                     turnCount = record.turns().size();
@@ -598,7 +640,7 @@ final class DesktopWindow extends JFrame {
 
     private void chooseWorkspace() {
         if (busy || closing) return;
-        JFileChooser chooser = new JFileChooser(workspace.toFile());
+        JFileChooser chooser = new JFileChooser((workspace.equals(home.resolve(".codly/workspace")) ? home : workspace).toFile());
         chooser.setDialogTitle("选择新对话的工作目录");
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         chooser.setAcceptAllFileFilterUsed(false);
@@ -609,9 +651,17 @@ final class DesktopWindow extends JFrame {
         projectName.setName("workspace.name");
         projectPath.setName("workspace.path");
         String project = workspace.getFileName() == null ? workspace.toString() : workspace.getFileName().toString();
-        projectName.setText(shorten(project, 22));
+        boolean defaultWorkspace = workspace.equals(home.resolve(".codly/workspace"));
+        projectName.setText(defaultWorkspace ? "默认工作区" : shorten(project, 22));
         projectName.setToolTipText(workspace.toString());
-        projectPath.setText(shorten(workspace.toString(), 26));
+        String path = workspace.startsWith(home) ? "~/" + home.relativize(workspace) : workspace.toString();
+        if (path.length() > 26) {
+            String tail = workspace.getNameCount() > 1
+                    ? workspace.subpath(workspace.getNameCount() - 2, workspace.getNameCount()).toString() : project;
+            path = "…/" + (tail.length() <= 24 ? tail : project);
+        }
+        projectPath.setText(path);
+        transcript.setProject(defaultWorkspace ? "默认工作区" : project);
         projectPath.setToolTipText(workspace.toString());
     }
 
@@ -629,7 +679,8 @@ final class DesktopWindow extends JFrame {
                     traceGeneration++;
                     trace.clear();
                     resetChanges();
-                    conversationTabs.setSelectedIndex(0);
+                    workbench.select(Workbench.View.CHAT);
+                    progressView.scrollToTop();
                     transcript.welcome();
                     conversationId = java.util.UUID.randomUUID().toString();
                     conversationCreated = java.time.Instant.now();
@@ -671,7 +722,9 @@ final class DesktopWindow extends JFrame {
                     session = get();
                     resetChanges();
                     if (turnCount == 0 && input.getText().isBlank() && firstSetup) {
-                        input.setText("请阅读当前项目，概述架构、入口和关键模块。");
+                        input.setText(workspace.equals(home.resolve(".codly/workspace"))
+                                ? "请介绍你能帮我完成哪些编程任务，以及如何开始一个新项目。"
+                                : "请阅读当前项目，概述架构、入口和关键模块。");
                         firstSetup = false;
                     }
                     session.setApprovalPolicy((ApprovalPolicy) approvalPolicies.getSelectedItem());
@@ -778,6 +831,9 @@ final class DesktopWindow extends JFrame {
             status.setText("桌面版请使用界面控件；斜杠命令请在 CLI 中执行。");
             return;
         }
+        boolean planning = message.startsWith("/plan ");
+        workbench.startTurn(planning);
+        progressView.scrollToTop();
         transcript.beginTurn(message);
         if (turnCount == 0) updateTitle(ConversationTitle.fallback(message));
         turnCount++;
@@ -856,16 +912,18 @@ final class DesktopWindow extends JFrame {
                 }
                 flushText();
                 if (session.progress().planning() && !failed && !turn.isCancelled())
-                    status.setText("仅规划，前往「任务」确认执行，或发送调整要求");
-                if (session.progress().pending()) status.setText("追加要求尚未执行，点击「任务 → 继续」处理");
+                    status.setText("计划待确认，可在「任务」确认执行或发送调整要求");
+                if (session.progress().pending()) status.setText("追加要求尚未执行，点击「任务 → 继续执行」处理");
                 transcript.finish(failed ? "请求失败" : turn.isCancelled() ? "已停止" : "已完成");
                 var journal = session.changes();
                 int number = journal.turn();
                 changes.open(journal, number);
                 if (journal.hasCurrent()) {
-                    transcript.changeLink(journal.currentSummary(), () -> {
-                        changes.open(journal, number);
-                        conversationTabs.setSelectedComponent(changes);
+                    var paths = journal.snapshot().stream().filter(edit -> edit.turn() == number)
+                            .map(ChangeJournal.Edit::path).distinct().limit(3).toList();
+                    transcript.changeLink(journal.currentSummary(), paths, path -> {
+                        changes.openFile(journal, number, path);
+                        workbench.select(Workbench.View.CHANGES);
                     });
                 }
                 if ("正在生成…".equals(usage.getText())) usage.setText("本地会话");
@@ -966,7 +1024,8 @@ final class DesktopWindow extends JFrame {
     }
 
     private void refreshProgress() {
-        progressView.showProgress(session == null ? null : session.progress());
+        progressView.showProgress(session == null ? null : session.progress(),
+                session == null ? null : session.changes().latestCheck(), busy || closing);
     }
 
     private void setBusy(boolean value) {
@@ -975,11 +1034,22 @@ final class DesktopWindow extends JFrame {
         busy = value;
         send.setEnabled(!value && session != null && !closing);
         attach.setEnabled(send.isEnabled());
+        boolean executing = value && currentTurn != null;
+        plan.setVisible(!executing && (session == null || !session.progress().planning()));
+        steer.setVisible(executing);
+        attach.setVisible(!executing);
+        input.setRunning(executing);
         plan.setEnabled(send.isEnabled());
         proceed.setEnabled(send.isEnabled() && turnCount > 0);
         retryStep.setEnabled(send.isEnabled() && !session.progress().snapshot().steps().isEmpty());
         endPlan.setEnabled(send.isEnabled() && (session.progress().planning() || session.progress().pending() || retryStep.isEnabled()));
-        steer.setEnabled(value && currentTurn != null && !closing);
+        proceed.setText(session != null && session.progress().planning() ? "确认执行" : "继续执行");
+        proceed.setVisible(turnCount > 0 && !value);
+        boolean needsConfirmation = session != null && (session.progress().planning() || session.progress().pending());
+        DesktopTheme.button(proceed, needsConfirmation);
+        retryStep.setVisible(retryStep.isEnabled());
+        endPlan.setVisible(endPlan.isEnabled());
+        steer.setEnabled(executing && !closing);
         refreshProgress();
         models.setEnabled(!value && session != null && !closing);
         thinkingDepth.setEnabled(!value && session != null && session.supportsThinkingDepth() && !closing);
@@ -992,7 +1062,6 @@ final class DesktopWindow extends JFrame {
         refreshHistory.setEnabled(!value && !closing);
         actionLayout.show(actionHost, currentTurn != null && value ? "stop" : "send");
         stateDot.setForeground(value ? DesktopTheme.ACCENT : session == null ? DesktopTheme.AMBER : DesktopTheme.GREEN);
-        status.setToolTipText(status.getText());
     }
 
     private void cancel() {

@@ -5,6 +5,8 @@ import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import java.awt.GraphicsEnvironment;
 import java.awt.Taskbar;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /** 可独立启动，也可通过 java -jar codly.jar --desktop [项目目录] 启动。 */
@@ -26,17 +28,7 @@ public final class DesktopMain {
                         && Taskbar.getTaskbar().isSupported(Taskbar.Feature.ICON_IMAGE)) {
                     Taskbar.getTaskbar().setIconImage(icon);
                 }
-                Path workspace = resolveWorkspace(args);
-                if (args.length == 0 && (Boolean.getBoolean("codly.desktop.bundle")
-                        || java.nio.file.Files.notExists(Path.of(System.getProperty("user.home"), ".codly", "settings.json")))) {
-                    var chooser = new javax.swing.JFileChooser(Boolean.getBoolean("codly.desktop.bundle")
-                            ? System.getProperty("user.home") : workspace.toString());
-                    chooser.setDialogTitle("选择 Codly 项目目录");
-                    chooser.setFileSelectionMode(javax.swing.JFileChooser.DIRECTORIES_ONLY);
-                    chooser.setAcceptAllFileFilterUsed(false);
-                    if (chooser.showDialog(null, "打开项目") != javax.swing.JFileChooser.APPROVE_OPTION) return;
-                    workspace = chooser.getSelectedFile().toPath().toRealPath();
-                }
+                Path workspace = resolveWorkspace(args, Path.of(System.getProperty("user.home")));
                 var window = new DesktopWindow(workspace);
                 window.setIconImage(icon);
                 window.setVisible(true);
@@ -46,9 +38,11 @@ public final class DesktopMain {
         });
     }
 
-    static Path resolveWorkspace(String[] args) throws java.io.IOException {
-        Path workspace = Path.of(args.length > 0 ? args[0] : "").toRealPath();
-        if (!java.nio.file.Files.isDirectory(workspace)) throw new java.io.IOException("工作目录不存在或不是目录：" + workspace);
-        return workspace;
+    static Path resolveWorkspace(String[] args, Path home) throws IOException {
+        Path workspace = args.length == 0
+                ? Files.createDirectories(home.resolve(".codly/workspace"))
+                : Path.of(args[0]);
+        if (!Files.isDirectory(workspace)) throw new IOException("工作目录不存在或不是目录：" + workspace);
+        return workspace.toRealPath();
     }
 }

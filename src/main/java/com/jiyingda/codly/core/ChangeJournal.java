@@ -288,6 +288,10 @@ public final class ChangeJournal {
         checks.add(new Check(turn, revision, id, tasks, null));
     }
 
+    public synchronized CheckResult latestCheck() {
+        return checks.isEmpty() ? null : checks.get(checks.size() - 1).snapshot(revision);
+    }
+
     public synchronized List<SavedCheck> savedChecks() {
         return checks.stream().map(check -> check.snapshot(revision))
                 .map(c -> new SavedCheck(c.turn(), c.revision(), c.id(), c.command(), c.state(), c.exitCode(), c.durationMillis()))

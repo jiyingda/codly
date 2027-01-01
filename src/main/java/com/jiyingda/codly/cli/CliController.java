@@ -1,15 +1,28 @@
 package com.jiyingda.codly.cli;
 
-import com.jiyingda.codly.command.*;
-import com.jiyingda.codly.core.*;
-import org.jline.reader.*;
-import org.jline.terminal.*;
+import com.jiyingda.codly.command.CommandContext;
+import com.jiyingda.codly.command.CommandDispatcher;
+import com.jiyingda.codly.core.ApprovalDecision;
+import com.jiyingda.codly.core.ApprovalPolicy;
+import com.jiyingda.codly.core.ApprovalRequest;
+import com.jiyingda.codly.core.CancellationToken;
+import com.jiyingda.codly.core.ChatSession;
+import com.jiyingda.codly.core.ConversationRecord;
+import com.jiyingda.codly.core.ToolEvent;
+import org.jline.reader.EndOfFileException;
+import org.jline.reader.LineReader;
+import org.jline.reader.UserInterruptException;
+import org.jline.terminal.Attributes;
+import org.jline.terminal.Terminal;
 import java.io.IOException;
-import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
-import java.time.format.DateTimeFormatter;
-import java.time.ZoneId;
-import java.util.*;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** 终端交互编排；模型执行与读行串行，运行期间 INT 直接取消当前 HTTP / 子进程。 */
@@ -43,12 +56,16 @@ public final class CliController implements CliActions {
         if (options.continueLast) resumeLast();
         else if (options.command != null) resume(options.conversation);
         options.apply(session);
-        if(options.initialPrompt()!=null)try{String prepared=chooseFileRanges(options.initialPrompt());if(prepared!=null)turn(prepared);}catch(IOException error){display.line("保存失败："+error.getMessage());}
+        if (options.initialPrompt() != null) {
+            display.context(session, context.getApprovalPolicy());
+            try {
+                String prepared = chooseFileRanges(options.initialPrompt());
+                if (prepared != null) turn(prepared);
+            } catch (IOException error) { display.line("保存失败：" + error.getMessage()); }
+        }
         CommandDispatcher commands = new CommandDispatcher();
         long exitArmed = 0;
         while (!exitRequested) {
-            try{session.refreshContextBudget();}catch(IOException error){display.line("读取上下文预算失败："+error.getMessage());}
-            display.budget(context.budget().describe(session.getModel()));
             display.context(session, context.getApprovalPolicy());
             if(input!=null)try{input.workspace(session.getWorkspace());}catch(IOException error){display.line("读取输入历史失败："+error.getMessage());}
             String line;
@@ -71,7 +88,7 @@ public final class CliController implements CliActions {
                 if (result == CommandDispatcher.DispatchResult.QUIT) break;
                 if (result == CommandDispatcher.DispatchResult.UNKNOWN) { display.line("未知命令，输入 /help 查看可用命令。"); continue; }
                 if (result == CommandDispatcher.DispatchResult.HANDLED) {
-                    if (clear) { history.reset(); display.phase("新的对话"); }
+                    if (clear) { history.reset(); display.resetStats(); }
                     history.save(); continue;
                 }
                 String prepared=chooseFileRanges(line);if(prepared!=null)turn(prepared);
@@ -115,22 +132,20 @@ public final class CliController implements CliActions {
         }
     }
 
-    // 只在工具边界读取明确以 + 开头的补充要求，不与审批共用并发读线程。
+    // 在工具开始前处理提前提交的行，只有 + 开头的要求能改变本轮任务。
     private void onTool(ToolEvent event) {
-        display.tool(event);
-        if (event.state() == ToolEvent.State.REQUESTED) {
-            var progress = session.progress().snapshot();
-            display.budget("步骤 " + progress.completed() + "/" + progress.steps().size() + " · " + session.progress().budget());
-        }
-        if (event.state() != ToolEvent.State.REQUESTED || input == null || System.console() == null) return;
+        display.tool(event, session.progress());
+        if (event.state() != ToolEvent.State.REQUESTED) return;
+        if (input == null || System.console() == null) return;
         try {
-            if (terminal.reader().peek(1) != '+') return;
-            String line = auxiliary("追加要求 > ").strip();
-            if (line.startsWith("+") && session.progress().queue(line.substring(1).strip()))
-                display.line("要求已排队，下一次模型请求时生效。");
-            else display.line("未追加要求。");
-        } catch (UserInterruptException | EndOfFileException error) {
-            cancelActive();
+            for (String line : input.submittedLines()) {
+                if (line.startsWith("+") && session.progress().queue(line.substring(1).strip())) {
+                    display.line("要求已排队，下一次模型请求时生效。");
+                } else if (!line.isBlank()) {
+                    input.keepForNextPrompt(line);
+                    display.line("提前输入的内容已保留到下一次输入，不作为批准答复。");
+                }
+            }
         } catch (IOException error) {
             display.line("无法读取追加要求。");
         }
@@ -223,12 +238,15 @@ public final class CliController implements CliActions {
 
     private ApprovalDecision approve(ApprovalRequest request) {
         display.phase("等待批准");
+        display.approvalHeading();
         display.line(request.summary());
-        if (request.preview() != null && !request.preview().isBlank()) display.line(request.preview());
+        if (request.preview() != null && !request.preview().isBlank()) display.line(request.preview().replaceFirst("\n$", ""));
         display.line("可记忆范围：" + request.scope().description());
+        display.line("[y] 仅本次允许    [a] 本会话同类操作允许");
+        display.line("[n/回车] 拒绝     [Ctrl+C] 停止本轮");
         while (true) {
             try {
-                String answer = auxiliary("[y] 仅本次允许  [a] 本会话同类操作允许  [n/回车] 拒绝 > ").strip().toLowerCase(Locale.ROOT);
+                String answer = auxiliary("批准？[y/a/N] > ").strip().toLowerCase(Locale.ROOT);
                 switch (answer) {
                     case "y", "yes" -> { display.phase("正在执行"); return ApprovalDecision.ALLOW_ONCE; }
                     case "a", "always" -> { display.phase("正在执行（会话授权）"); return ApprovalDecision.ALLOW_SESSION; }
@@ -285,22 +303,31 @@ public final class CliController implements CliActions {
             history.restore(record, workspace);
             display.line("已恢复：" + record.title() + " · " + workspace + " · " + record.turns().size() + " 轮");
             if (!Objects.equals(record.provider(), session.getProviderId()) || !Objects.equals(record.model(), session.getModel())) display.line("原模型不可用于当前服务，模型沿用当前设置。");
-            display.phase("历史已恢复，可继续对话");
+            display.resetStats();
         } catch (UserInterruptException | EndOfFileException ignored) { display.line("未切换，保留当前对话。"); }
         catch (IOException | RuntimeException error) { display.line("恢复失败：" + error.getMessage()); }
     }
 
     private String selectHistory(List<ConversationRecord.Summary> records) {
         var shown = records;
+        int pageSize = Math.max(3, Math.min(8, terminal.getHeight() - 6));
+        int start = 0;
         while (true) {
-            display.line("历史对话：");
-            for (int i = 0; i < shown.size(); i++) {
-                var record = shown.get(i);
-                String date = DateTimeFormatter.ofPattern("MM-dd HH:mm").format(record.updatedAt().atZone(ZoneId.systemDefault()));
-                display.line((i + 1) + ". " + record.title() + " · " + date + " · " + (record.workspace() == null || record.workspace().isBlank() ? "待绑定工作区" : record.workspace()) + " · " + record.id());
-            }
-            String selected = auxiliary("序号 / ID / 搜索关键词（回车取消）> ").strip();
+            int end = Math.min(shown.size(), start + pageSize);
+            boolean paged = shown.size() > pageSize;
+            display.line("历史对话  " + (start + 1) + "–" + end + " / " + shown.size()
+                    + (paged ? "    [ 上页  ] 下页" : ""));
+            for (int i = start; i < end; i++) display.historyRow(i + 1, shown.get(i));
+            String selected = auxiliary("序号、ID 或关键词（回车取消）> ").strip();
             if (selected.isEmpty()) return null;
+            if (paged && selected.equals("]")) {
+                start = end == shown.size() ? 0 : end;
+                continue;
+            }
+            if (paged && selected.equals("[")) {
+                start = start == 0 ? (shown.size() - 1) / pageSize * pageSize : start - pageSize;
+                continue;
+            }
             if (selected.matches("\\d+")) {
                 try { int index = Integer.parseInt(selected); if (index > 0 && index <= shown.size()) return shown.get(index - 1).id(); }
                 catch (NumberFormatException ignored) { }
@@ -308,6 +335,7 @@ public final class CliController implements CliActions {
             }
             try { return resolveId(records, selected); }
             catch (IllegalArgumentException ignored) {
+                start = 0;
                 String query = selected.toLowerCase(Locale.ROOT);
                 shown = records.stream().filter(record -> (record.title() + " " + record.workspace()).toLowerCase(Locale.ROOT).contains(query)).toList();
                 if (shown.isEmpty()) { display.line("没有匹配的历史。"); shown = records; }
@@ -335,8 +363,15 @@ public final class CliController implements CliActions {
         }
     }
     @Override public void trace(String selection) { display.trace(history.trace(), selection); }
-    @Override public void context(){try{display.line(session.contextInfo());}catch(IOException error){display.line("读取规则失败："+error.getMessage());}}
-    @Override public void mcp(String action){if(!List.of("status","reconnect").contains(action))throw new IllegalArgumentException("用法：/mcp [status|reconnect]");CancellationToken token=new CancellationToken();active.set(token);display.phase("正在连接 MCP");try{String result=session.mcpStatus(action.equals("reconnect"),token,history.traceSink());display.line(token.isCancelled()?"MCP 连接已取消":result);}catch(IOException error){display.line("读取 MCP 配置失败："+error.getMessage());}finally{active.set(null);display.phase("就绪");}}
+    @Override public void context() {
+        display.line("工作区  " + session.getWorkspace());
+        display.line("会话    " + history.id());
+        display.line("模型    " + session.getModel() + " · " + session.getThinkingDepth() + " · " + context.getApprovalPolicy());
+        display.showStats();
+        try { display.line(session.contextInfo()); }
+        catch (IOException error) { display.line("读取规则失败：" + error.getMessage()); }
+    }
+    @Override public void mcp(String action){if(!List.of("status","reconnect").contains(action))throw new IllegalArgumentException("用法：/mcp [status|reconnect]");CancellationToken token=new CancellationToken();active.set(token);display.phase("正在连接 MCP");try{String result=session.mcpStatus(action.equals("reconnect"),token,history.traceSink());display.line(token.isCancelled()?"MCP 连接已取消":result);}catch(IOException error){display.line("读取 MCP 配置失败："+error.getMessage());}finally{active.set(null);display.phase("");}}
     @Override public void tasks(List<String> args){
         try{var tasks=context.tasks();if(args.isEmpty()||args.equals(List.of("list"))){display.line(com.alibaba.fastjson.JSON.toJSONString(tasks.list(),true));return;}
             if(args.size()<2)throw new IllegalArgumentException("用法：/tasks [status ID|output ID [offset]|stop ID]");

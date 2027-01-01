@@ -11,7 +11,6 @@ import com.jiyingda.codly.command.CommandCompleter;
 import com.jiyingda.codly.command.CommandContext;
 import com.jiyingda.codly.config.Config;
 import com.jiyingda.codly.config.ConfigException;
-import com.jiyingda.codly.constants.Banner;
 import com.jiyingda.codly.core.ChatSession;
 import com.jiyingda.codly.desktop.DesktopMain;
 import com.jiyingda.codly.llm.LlmClient;
@@ -35,7 +34,7 @@ public class CodlyMain {
 
     public static void main(String[] args) {
         if (args.length > 0 && "--desktop".equals(args[0])) {
-            DesktopMain.main(java.util.Arrays.copyOfRange(args, 1, args.length));
+            DesktopMain.main(args.length == 1 ? new String[] { "." } : java.util.Arrays.copyOfRange(args, 1, args.length));
             return;
         }
         int code = run(args);
@@ -58,10 +57,10 @@ public class CodlyMain {
         if(options.batch(tty))return com.jiyingda.codly.cli.BatchRunner.run(options,System.in,System.out,System.err,tty);
         System.setProperty("org.jline.terminal.disableDeprecatedProviderWarning", "true");
         Config config = Config.getInstance();
-        if (config.isNotConfigLoaded()) { printBanner(); Config.printLoadErr(config, System.err::println); return 1; }
+        if (config.isNotConfigLoaded()) { Config.printLoadErr(config, System.err::println); return 1; }
         LlmProvider llmClient;
         try { llmClient = LlmClient.create(); }
-        catch (ConfigException error) { printBanner(); Config.printLlmConfigErr(error, System.err::println); return 1; }
+        catch (ConfigException error) { Config.printLlmConfigErr(error, System.err::println); return 1; }
         Path startupPath;
         try {startupPath=(options.cwd==null?Paths.get(""):options.cwd).toRealPath();if(!java.nio.file.Files.isDirectory(startupPath))throw new IOException("工作区不是目录");}
         catch(IOException error){System.err.println("工作区不可访问："+error.getMessage());llmClient.close();return 2;}
@@ -82,8 +81,7 @@ public class CodlyMain {
             reader.setCompleter(com.jiyingda.codly.cli.CliInput.completer(ctx::project));
             completer.install(reader);
             reader.getKeyMaps().get(LineReader.MAIN).bind(new Reference(LineReader.KILL_WHOLE_LINE), "\025");
-            printBanner();
-            display.line("输入任务开始编程，/help 查看命令；运行中 Ctrl+C 停止，/resume 恢复历史，/trace 查看详情。");
+            display.welcome();
             var controller = new com.jiyingda.codly.cli.CliController(ctx, session, archive, terminal, reader, display);
             try (var input=new com.jiyingda.codly.cli.CliInput(reader,terminal,home,ctx::project)) {controller.setInput(input);controller.run(options);}
             finally {
@@ -96,9 +94,5 @@ public class CodlyMain {
             System.err.println("CLI 错误：" + error.getMessage());return 1;
         } finally { session.close(); }
         return 0;
-    }
-
-    private static void printBanner() {
-        System.out.print(Banner.text("v" + CliOptions.VERSION));
     }
 }

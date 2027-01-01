@@ -45,6 +45,8 @@ final class ChangesView extends JPanel {
         super(new BorderLayout(0, 8));
         setBorder(BorderFactory.createEmptyBorder(8, 12, 12, 12));
         JPanel header = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 0));
+        setBackground(DesktopTheme.SURFACE);
+        header.setOpaque(false);
         header.add(scope);
         JButton refresh = DesktopTheme.button("刷新", false);
         header.add(refresh);
@@ -55,22 +57,43 @@ final class ChangesView extends JPanel {
         rerun.addActionListener(e -> runCheck.accept(selectedCheck()));
         undoFile.addActionListener(e -> requestUndo(true));
         undoTurn.addActionListener(e -> requestUndo(false));
-        JPanel top = new JPanel(new BorderLayout());
+        JPanel top = new JPanel(new BorderLayout(0, 10));
+        top.setOpaque(false);
         top.add(header, BorderLayout.NORTH);
         top.add(summary, BorderLayout.SOUTH);
         add(DesktopTheme.label("选择具体轮次可撤销文件工具的写入。验证命令可在「设置 → 验证」配置。", 12, DesktopTheme.MUTED, false),
                 BorderLayout.SOUTH);
         add(top, BorderLayout.NORTH);
         files.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        files.setFixedCellHeight(32);
+        files.setFixedCellHeight(36);
+        files.setCellRenderer(new javax.swing.DefaultListCellRenderer() {
+            @Override public java.awt.Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                                                                            boolean selected, boolean focused) {
+                putClientProperty("html.disable", true);
+                super.getListCellRendererComponent(list, value, index, selected, focused);
+                setToolTipText(value.toString());
+                setBorder(DesktopTheme.padding(6, 8));
+                if (report != null && index > 0 && index <= report.files().size()) {
+                    var file = report.files().get(index - 1);
+                    String path = file.path();
+                    setText(file.stats() + "   " + path.substring(path.lastIndexOf('/') + 1));
+                }
+                if (selected) {
+                    setForeground(DesktopTheme.ACCENT);
+                    setBackground(DesktopTheme.TINT);
+                }
+                return this;
+            }
+        });
         files.setName("changes.files");
         body.setName("changes.detail");
         body.setEditable(false);
+        body.setBackground(DesktopTheme.SURFACE);
         body.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
         body.setBorder(BorderFactory.createEmptyBorder(10, 12, 10, 12));
         var split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, new JScrollPane(files), new JScrollPane(body));
         split.getLeftComponent().setMinimumSize(new Dimension(80, 0));
-        split.setDividerLocation(210);
+        split.setDividerLocation(222);
         add(split, BorderLayout.CENTER);
         files.addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting() && gitFiles != null && files.getSelectedIndex() >= 0) {
@@ -141,6 +164,18 @@ final class ChangesView extends JPanel {
     }
 
     void open(ChangeJournal changes, int selected) {
+        open(changes, selected, null, null);
+    }
+
+    void openFile(ChangeJournal changes, int turn, String path) {
+        open(changes, turn, path, null);
+    }
+
+    void openCheck(ChangeJournal changes, ChangeJournal.CheckResult check) {
+        open(changes, check.turn(), null, check.id());
+    }
+
+    private void open(ChangeJournal changes, int selected, String path, String checkId) {
         clear();
         lastTurn = changes.turn();
         scope.addItem("当前会话");
@@ -149,10 +184,12 @@ final class ChangesView extends JPanel {
         scope.setSelectedIndex(index > 0 && index < scope.getItemCount() ? index : 0);
         if (workspace != null) scope.addItem("Git 工作区");
         journal = changes;
-        refresh();
+        refresh(path, checkId);
     }
 
-    private void refresh() {
+    private void refresh() { refresh(null, null); }
+
+    private void refresh(String path, String checkId) {
         if (journal == null) return;
         int index = scope.getSelectedIndex();
         int turn = index == 0 ? 0 : lastTurn - index + 1;
@@ -175,6 +212,22 @@ final class ChangesView extends JPanel {
                 if (ticket != generation) return;
                 try {
                     display(get());
+                    if (path != null) {
+                        for (int i = 0; i < report.files().size(); i++) {
+                            if (path.equals(report.files().get(i).path())) {
+                                files.setSelectedIndex(i + 1);
+                                break;
+                            }
+                        }
+                    } else if (checkId != null) {
+                        for (int i = 0; i < report.checks().size(); i++) {
+                            if (checkId.equals(report.checks().get(i).id())) {
+                                files.setSelectedIndex(report.files().size() + 1 + i);
+                                break;
+                            }
+                        }
+                    }
+                    files.ensureIndexIsVisible(files.getSelectedIndex());
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 } catch (ExecutionException e) {
@@ -234,10 +287,9 @@ final class ChangesView extends JPanel {
         names[0] = "概览与验证";
         int row = 1;
         for (var file : report.files()) names[row++] = file.stats() + "  " + file.path();
-        for (var check : report.checks()) names[row++] = check.label() + "  " + check.command();
+        for (var check : report.checks()) names[row++] = "验证 · " + check.label() + "  " + check.command();
         files.setListData(names);
         files.setSelectedIndex(0);
-        updateButtons();
     }
 
     private void showCheck(ChangeJournal.CheckResult check) {

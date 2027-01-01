@@ -104,7 +104,7 @@ public class CommandDispatcher implements Runnable {
     public static String helpText() {
         return """
             可用命令：
-              /help    显示帮助信息
+              /help [all]  查看常用命令或完整列表
               /clear   清空对话历史
               /compact 压缩对话历史，保留总结
               /resume [ID]  选择或恢复历史对话
@@ -116,7 +116,7 @@ public class CommandDispatcher implements Runnable {
               /diff [--turn 轮次] [文件]  查看会话或单轮差异及验证结果
               /undo [--turn 轮次] [文件]  撤销指定轮，默认最后一轮
               /rewind <轮次> [文件]  恢复到该轮结束时，保留对话
-              /context 查看上下文预算及项目规则
+              /context 查看工作区、模型、用量、上下文预算及项目规则
               /mcp [status|reconnect] 查看 MCP 或重新连接
               /tasks [status ID|output ID [offset]|stop ID] 管理后台任务
               /editor 使用外部编辑器编辑草稿（Ctrl+X Ctrl+E）

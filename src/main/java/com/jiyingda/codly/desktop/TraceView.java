@@ -1,9 +1,25 @@
 package com.jiyingda.codly.desktop;
 
 import com.jiyingda.codly.core.TraceEvent;
-import javax.swing.*;
+import javax.swing.BorderFactory;
+import javax.swing.BoxLayout;
+import javax.swing.JButton;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.JScrollBar;
+import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
+import javax.swing.Scrollable;
+import javax.swing.SwingUtilities;
 import javax.swing.text.DefaultCaret;
-import java.awt.*;
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.Dimension;
+import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.Insets;
+import java.awt.Point;
+import java.awt.Rectangle;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -28,21 +44,9 @@ final class TraceView extends JPanel {
     TraceView() {
         super(new BorderLayout(0, 12));
         setBackground(DesktopTheme.BACKGROUND);
-        setBorder(DesktopTheme.padding(20, 32));
+        setBorder(DesktopTheme.padding(2, 12));
         setName("trace.view");
-        JPanel header = new JPanel(new BorderLayout(0, 8));
-        header.setOpaque(false);
-        header.add(DesktopTheme.label("执行轨迹", 18, DesktopTheme.TEXT, true), BorderLayout.NORTH);
-        JPanel legend = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 0));
-        legend.setOpaque(false);
-        legend.add(DesktopTheme.label("● 模型请求", 12, BLUE, false));
-        legend.add(DesktopTheme.label("● 思考", 12, DesktopTheme.ACCENT, false));
-        legend.add(DesktopTheme.label("● 工具 / 批准", 12, DesktopTheme.AMBER, false));
-        legend.add(DesktopTheme.label("● 响应 / 完成", 12, DesktopTheme.GREEN, false));
-        legend.add(DesktopTheme.label("● 失败", 12, RED, false));
-        header.add(legend, BorderLayout.CENTER);
-        header.add(count, BorderLayout.SOUTH);
-        add(header, BorderLayout.NORTH);
+        add(count, BorderLayout.NORTH);
         timeline.setLayout(new BoxLayout(timeline, BoxLayout.Y_AXIS));
         timeline.setOpaque(false);
         scroll = DesktopTheme.scroll(timeline, DesktopTheme.BACKGROUND);
@@ -124,7 +128,7 @@ final class TraceView extends JPanel {
         final JLabel title = DesktopTheme.label("", 13, DesktopTheme.TEXT, true);
         final JLabel phase = DesktopTheme.label("", 12, DesktopTheme.MUTED, false);
         final JLabel preview = DesktopTheme.label("", 12, DesktopTheme.MUTED, false);
-        private Color marker = DesktopTheme.MUTED;
+
         final JTextArea text = new JTextArea();
         final JPanel card = new JPanel(new BorderLayout(0, 8));
         final JScrollPane details;
@@ -136,26 +140,15 @@ final class TraceView extends JPanel {
             setOpaque(false);
             setAlignmentX(LEFT_ALIGNMENT);
             setBorder(BorderFactory.createEmptyBorder(0, 0, 12, 0));
-            JPanel time = new JPanel(new BorderLayout(0, 6)) {
-                @Override protected void paintComponent(Graphics graphics) {
-                    super.paintComponent(graphics);
-                    graphics.setColor(DesktopTheme.LINE);
-                    graphics.drawLine(100, 14, 100, getHeight());
-                    graphics.setColor(marker);
-                    graphics.fillOval(96, 3, 9, 9);
-                }
-            };
-            time.setOpaque(false);
-            time.setPreferredSize(new Dimension(108, 50));
             JLabel stamp = DesktopTheme.label(TIME.format(event.at()), 11, DesktopTheme.MUTED, false);
             stamp.setToolTipText(event.at().toString());
-            time.add(stamp, BorderLayout.NORTH);
-            add(time, BorderLayout.WEST);
+
             card.setBackground(DesktopTheme.SURFACE);
             JPanel heading = new JPanel(new BorderLayout(8, 0));
             heading.setOpaque(false);
-            heading.add(title, BorderLayout.CENTER);
-            JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+            heading.add(title, BorderLayout.NORTH);
+            heading.add(stamp, BorderLayout.CENTER);
+            JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
             actions.setOpaque(false);
             actions.add(phase);
             toggle.setMargin(new Insets(2, 8, 2, 8));
@@ -201,7 +194,7 @@ final class TraceView extends JPanel {
                 preview.setText(summary.length() > 90 ? summary.substring(0, 90) + "…" : summary);
             } catch (javax.swing.text.BadLocationException e) { throw new IllegalStateException(e); }
             Color tint = color(event);
-            marker = tint;
+
             phase.setForeground(tint);
             String label = switch (event.phase()) {
                 case START, APPEND -> "进行中";
@@ -212,7 +205,7 @@ final class TraceView extends JPanel {
             long millis = Math.max(0, Duration.between(first.at(), event.at()).toMillis());
             phase.setText(label + (millis > 0 ? " · " + (millis < 1000 ? millis + "ms" : String.format("%.1fs", millis / 1000.0)) : ""));
             card.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 3, 0, 0, tint),
-                    BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(DesktopTheme.LINE), DesktopTheme.padding(12, 14))));
+                    BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(DesktopTheme.LINE), DesktopTheme.padding(10, 9))));
         }
 
         @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
